@@ -20,7 +20,7 @@ Windows 64ビットのPCで `InvestigatorArchive.exe` をダブルクリック�
 
 ## MacBookでの起動
 
-Macのメニューで「このMacについて」を開きます。「チップ」がAppleの場合は `arm64`、「プロセッサ」がIntelの場合は `x64` を選びます。ZIPを展開し、`探索者アーカイブ.app` を開きます。「アプリケーション」フォルダーに移して使えます。
+Macのメニューで「このMacについて」を開きます。「チップ」がAppleの場合は `arm64`、「プロセッサ」がIntelの場合は `x64` を選びます。ZIPを展開し、`InvestigatorArchive.app` を開きます。「アプリケーション」フォルダーに移して使えます。
 
 配布版はアドホック署名で、Appleの公証は未取得です。macOSが起動を止めた場合は、配布元を確認してAppleの手順を参照してください。ソースからMac上でアプリを作成することもできます。 [Appleの起動手順](https://support.apple.com/ja-jp/guide/mac-help/mh40616/mac)
 
@@ -37,7 +37,7 @@ npm ci
 npm run build:mac
 ```
 
-ビルドが終わると、Appleシリコンでは `dist/mac-arm64/探索者アーカイブ.app`、Intelでは `dist/mac/探索者アーカイブ.app` ができます。Finderでダブルクリックして開きます。「アプリケーション」フォルダーに移して使えます。アプリの作成時には、個人利用向けのアドホック署名を設定しています。 [electron-builderのMacビルド資料](https://www.electron.build/docs/mac/)
+ビルドが終わると、Appleシリコンでは `dist/mac-arm64/InvestigatorArchive.app`、Intelでは `dist/mac/InvestigatorArchive.app` ができます。Finderでダブルクリックして開きます。「アプリケーション」フォルダーに移して使えます。アプリの作成時には、個人利用向けのアドホック署名を設定しています。 [electron-builderのMacビルド資料](https://www.electron.build/docs/mac/)
 
 ## 開発・ビルド
 

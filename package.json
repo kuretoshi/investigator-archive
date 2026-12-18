@@ -43,6 +43,7 @@
     },
     "mac": {
       "target": "dir",
+      "executableName": "InvestigatorArchive",
       "category": "public.app-category.games",
       "icon": "assets/app.icns",
       "minimumSystemVersion": "13.0",

@@ -53,6 +53,7 @@ function showWindow() {
     if (selection === 1) event.preventDefault();
   });
   void window.loadURL(origin + '/').catch(error => {
+    console.error(error);
     dialog.showErrorBox('探索者アーカイブ', 'アプリ画面を開けませんでした。\n' + error.message);
     app.quit();
   });
@@ -73,6 +74,7 @@ if (!app.requestSingleInstanceLock()) {
     if (mac) Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
     showWindow();
   }).catch(error => {
+    console.error(error);
     dialog.showErrorBox('探索者アーカイブ', 'アプリを起動できませんでした。\n' + error.message);
     app.quit();
   });

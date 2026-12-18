@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -15,17 +15,13 @@ await new Promise(resolve => server.close(resolve));
 
 const temp = await mkdtemp(join(tmpdir(), 'investigator-archive-smoke-'));
 const data = join(temp, 'data');
-const log = join(temp, 'electron.log');
 const endpoint = `http://127.0.0.1:${port}`;
-const app = spawn('/usr/bin/open', [
-  '-n', '-W', '--env', `TRPG_DATA_DIR=${data}`,
-  '--stdout', log, '--stderr', log,
-  '-a', process.argv[2], '--args',
+const app = spawn(process.argv[2], [
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${join(temp, 'profile')}`,
   '--use-mock-keychain',
   '--enable-logging=stderr',
-], { stdio: 'inherit' });
+], { env: { ...process.env, TRPG_DATA_DIR: data }, stdio: 'inherit' });
 
 try {
   await once(app, 'spawn');
@@ -62,8 +58,12 @@ try {
     await browser.close();
   }
 } catch (error) {
-  const details = await readFile(log, 'utf8').catch(() => '');
-  if (details) console.error(details);
+  if (app.pid && app.exitCode === null) {
+    const sample = join(temp, 'sample.txt');
+    spawnSync('/usr/bin/sample', [String(app.pid), '1', '10', '-file', sample], { timeout: 10_000 });
+    const details = await readFile(sample, 'utf8').catch(() => '');
+    if (details) console.error(details.split('\n').slice(0, 110).join('\n'));
+  }
   throw error;
 } finally {
   if (app.pid && app.exitCode === null && app.signalCode === null) {

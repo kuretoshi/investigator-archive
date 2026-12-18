@@ -14,12 +14,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
-            bundle: dist/mac-arm64/探索者アーカイブ.app
+            bundle: dist/mac-arm64/InvestigatorArchive.app
           - runner: macos-15-intel
             arch: x64
-            bundle: dist/mac/探索者アーカイブ.app
+            bundle: dist/mac/InvestigatorArchive.app
     env:
       APP_BUNDLE: ${{ matrix.bundle }}
       APP_ARCH: ${{ matrix.arch }}
@@ -41,7 +41,7 @@ jobs:
           ditto -x -k "InvestigatorArchive-mac-$APP_ARCH.zip" "$RUNNER_TEMP/release"
           app="$RUNNER_TEMP/release/${APP_BUNDLE##*/}"
           codesign --verify --deep --strict "$app"
-          node scripts/smoke-macos.mjs "$app"
+          node scripts/smoke-macos.mjs "$app/Contents/MacOS/InvestigatorArchive"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-${{ matrix.arch }}
