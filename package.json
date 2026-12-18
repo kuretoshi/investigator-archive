@@ -1,0 +1,55 @@
+{
+  "name": "investigator-archive",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "productName": "探索者アーカイブ",
+  "description": "Windows・macOS向けローカルTRPGキャラクターシート管理アプリ",
+  "main": "desktop.mjs",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "node build-windows.mjs",
+    "build:mac": "node build-macos.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "fflate": "0.8.4",
+    "playwright-core": "1.66.1"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "jp.local.investigator.archive",
+    "directories": { "output": "dist" },
+    "files": [
+      "package.json",
+      "desktop.mjs",
+      "archive-api.mjs",
+      "archive-import.mjs",
+      "bridge.mjs",
+      "assets/**/*",
+      "public/**/*"
+    ],
+    "win": {
+      "target": [{ "target": "portable", "arch": ["x64"] }],
+      "icon": "assets/app.ico",
+      "executableName": "InvestigatorArchive",
+      "signAndEditExecutable": false
+    },
+    "mac": {
+      "target": "dir",
+      "category": "public.app-category.games",
+      "icon": "assets/app.icns",
+      "minimumSystemVersion": "13.0",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "notarize": false
+    },
+    "portable": { "artifactName": "InvestigatorArchive.exe", "requestExecutionLevel": "user" }
+  }
+}

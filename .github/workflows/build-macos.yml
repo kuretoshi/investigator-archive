@@ -1,0 +1,50 @@
+name: Build macOS apps
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            bundle: dist/mac-arm64/探索者アーカイブ.app
+          - runner: macos-15-intel
+            arch: x64
+            bundle: dist/mac/探索者アーカイブ.app
+    env:
+      APP_BUNDLE: ${{ matrix.bundle }}
+      APP_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - run: npm run build:mac
+      - name: Verify signature and launch packaged app
+        run: |
+          codesign --verify --deep --strict "$APP_BUNDLE"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP_BUNDLE/Contents/Info.plist")
+          node scripts/smoke-macos.mjs "$APP_BUNDLE/Contents/MacOS/$executable"
+      - name: Compress app bundle
+        run: ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "InvestigatorArchive-mac-$APP_ARCH.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: macos-${{ matrix.arch }}
+          path: InvestigatorArchive-mac-${{ matrix.arch }}.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

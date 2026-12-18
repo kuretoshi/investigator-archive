@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>探索者アーカイブ</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="探索者アーカイブ">
+      <span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span>探索者アーカイブ</span>
+    </a>
+    <nav class="top-actions" aria-label="ライブラリー操作">
+      <button class="quiet" type="button" data-action="backup">バックアップ</button>
+      <button class="secondary" type="button" data-action="import">↓ <span>取り込む</span></button>
+      <button class="primary" type="button" data-action="new">＋ <span>新規作成</span></button>
+    </nav>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="探索者一覧">
+      <div class="sidebar-header">
+        <h1>探索者一覧 <span id="count"></span></h1>
+        <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="名前・職業・タグで検索" aria-label="名前・職業・タグで検索"></label>
+        <div class="filters">
+          <select id="edition-filter" aria-label="ゲームシステムで絞り込む"><option value="">すべてのシステム</option><option value="6">クトゥルフ6版</option><option value="7">クトゥルフ7版</option><option value="emoklore">エモクロア</option><option value="shinobigami">シノビガミ</option></select>
+          <select id="state-filter" aria-label="状態で絞り込む"><option value="">すべての状態</option><option value="active">活動中</option><option value="retired">引退</option><option value="lost">ロスト</option><option value="favorite">お気に入り</option></select>
+        </div>
+      </div>
+      <div id="library" class="library"><p class="list-empty">読み込み中…</p></div>
+      <div class="sidebar-footer"><span class="dot"></span> このPCに保存</div>
+    </aside>
+    <main id="main" class="main" aria-label="キャラクターシート"></main>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div id="dialog-content"></div>
+  </dialog>
+  <div id="notice" class="notice" aria-live="polite"></div>
+  <script type="module" src="/app.mjs"></script>
+</body>
+</html>
