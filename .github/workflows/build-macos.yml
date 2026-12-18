@@ -34,13 +34,14 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build:mac
-      - name: Verify signature and launch packaged app
-        run: |
-          codesign --verify --deep --strict "$APP_BUNDLE"
-          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP_BUNDLE/Contents/Info.plist")
-          node scripts/smoke-macos.mjs "$APP_BUNDLE/Contents/MacOS/$executable"
       - name: Compress app bundle
         run: ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "InvestigatorArchive-mac-$APP_ARCH.zip"
+      - name: Verify signature and launch app from ZIP
+        run: |
+          ditto -x -k "InvestigatorArchive-mac-$APP_ARCH.zip" "$RUNNER_TEMP/release"
+          app="$RUNNER_TEMP/release/${APP_BUNDLE##*/}"
+          codesign --verify --deep --strict "$app"
+          node scripts/smoke-macos.mjs "$app"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: macos-${{ matrix.arch }}

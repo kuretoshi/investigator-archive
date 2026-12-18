@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -15,13 +15,17 @@ await new Promise(resolve => server.close(resolve));
 
 const temp = await mkdtemp(join(tmpdir(), 'investigator-archive-smoke-'));
 const data = join(temp, 'data');
+const log = join(temp, 'electron.log');
 const endpoint = `http://127.0.0.1:${port}`;
-const app = spawn(process.argv[2], [
+const app = spawn('/usr/bin/open', [
+  '-n', '-W', '--env', `TRPG_DATA_DIR=${data}`,
+  '--stdout', log, '--stderr', log,
+  '-a', process.argv[2], '--args',
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${join(temp, 'profile')}`,
   '--use-mock-keychain',
   '--enable-logging=stderr',
-], { env: { ...process.env, TRPG_DATA_DIR: data }, stdio: 'inherit' });
+], { stdio: 'inherit' });
 
 try {
   await once(app, 'spawn');
@@ -53,15 +57,13 @@ try {
     assert.equal(sheets[0].system, 'emoklore');
     console.log('Packaged app launched and saved an Emoklore character.');
   } finally {
+    const session = await browser.newBrowserCDPSession();
+    await session.send('Browser.close').catch(() => {});
     await browser.close();
   }
 } catch (error) {
-  if (app.pid && app.exitCode === null) {
-    const { stdout } = spawnSync('/usr/bin/sample', [String(app.pid), '1', '10'], {
-      encoding: 'utf8', timeout: 5_000,
-    });
-    if (stdout) console.error(stdout.split('\n').slice(0, 100).join('\n'));
-  }
+  const details = await readFile(log, 'utf8').catch(() => '');
+  if (details) console.error(details);
   throw error;
 } finally {
   if (app.pid && app.exitCode === null && app.signalCode === null) {
