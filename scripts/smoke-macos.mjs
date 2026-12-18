@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -19,6 +19,8 @@ const endpoint = `http://127.0.0.1:${port}`;
 const app = spawn(process.argv[2], [
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${join(temp, 'profile')}`,
+  '--use-mock-keychain',
+  '--enable-logging=stderr',
 ], { env: { ...process.env, TRPG_DATA_DIR: data }, stdio: 'inherit' });
 
 try {
@@ -53,6 +55,14 @@ try {
   } finally {
     await browser.close();
   }
+} catch (error) {
+  if (app.pid && app.exitCode === null) {
+    const { stdout } = spawnSync('/usr/bin/sample', [String(app.pid), '1', '10'], {
+      encoding: 'utf8', timeout: 5_000,
+    });
+    if (stdout) console.error(stdout.split('\n').slice(0, 100).join('\n'));
+  }
+  throw error;
 } finally {
   if (app.pid && app.exitCode === null && app.signalCode === null) {
     const exited = once(app, 'exit');
