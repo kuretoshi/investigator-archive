@@ -6,11 +6,8 @@ WindowsとmacOS向けのローカルキャラクターシート管理アプリ�
 
 お使いのPCに合うファイルを [GitHub Releases](https://github.com/kuretoshi/investigator-archive/releases/latest) からダウンロードします。
 
-| OS | 配布ファイル |
-| --- | --- |
-| Windows 64ビット | `InvestigatorArchive.exe` |
-| macOS 13以降・Appleシリコン | `InvestigatorArchive-mac-arm64.zip` |
-| macOS 13以降・Intel | `InvestigatorArchive-mac-x64.zip` |
+- **Windows 64ビット**は `InvestigatorArchive.exe` をダウンロードできます。
+- **Mac**は配布用ZIPを検証中です。[MacBookでソースからビルド](#macbookでソースからビルド) を参照してください。
 
 ## Windowsでの起動
 
@@ -20,9 +17,7 @@ Windows 64ビットのPCで `InvestigatorArchive.exe` をダブルクリック�
 
 ## MacBookでの起動
 
-Macのメニューで「このMacについて」を開きます。「チップ」がAppleの場合は `arm64`、「プロセッサ」がIntelの場合は `x64` を選びます。ZIPを展開し、`InvestigatorArchive.app` を開きます。「アプリケーション」フォルダーに移して使えます。
-
-配布版はアドホック署名で、Appleの公証は未取得です。macOSが起動を止めた場合は、配布元を確認してAppleの手順を参照してください。ソースからMac上でアプリを作成することもできます。 [Appleの起動手順](https://support.apple.com/ja-jp/guide/mac-help/mh40616/mac)
+macOS 13以降のAppleシリコンとIntelを対象にしています。Mac上でビルドした `InvestigatorArchive.app` をFinderで開きます。 [Electronの対応macOS](https://www.electronjs.org/docs/latest/breaking-changes/#removed-macos-12-support)
 
 Windowsのシートを移すには、Windows版の「バックアップ」でJSONを保存し、Mac版の「取り込む」でそのJSONを選びます。Macでの保存先は `~/Library/Application Support/InvestigatorArchive/data/characters.json` です。
 
