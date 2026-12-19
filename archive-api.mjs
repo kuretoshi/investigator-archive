@@ -5,12 +5,13 @@ import { fileURLToPath } from 'node:url';
 import { zipSync } from 'fflate';
 import { backupFormat, normalize } from './public/model.mjs';
 import { parseImport } from './public/formats.mjs';
-import { createBridge, importPages, importUrl, sourceAddress, templates } from './bridge.mjs';
+import { createBridge, importPages, importUrl, sourceAddress, templates, watchBulkImport } from './bridge.mjs';
 import { charashFileLimit, charashToken, toCharash } from './public/game-formats.mjs';
 import { ruleKey } from './public/game-rules.mjs';
 import { identifyBrowser, selectImportBrowser } from './link-browser.mjs';
 import { importCharashZip } from './archive-import.mjs';
 import { fromCharashText, isCharashText } from './charash-text.mjs';
+import { charashExportImage } from './charash-export-image.mjs';
 
 export const scheme = 'trpg-archive';
 export const origin = scheme + '://archive';
@@ -64,16 +65,33 @@ function createRecord(sheet, old) {
   return { ...data, id: old?.id ?? randomUUID(), createdAt: old?.createdAt ?? now, updatedAt: now, revision: (old?.revision ?? 0) + 1 };
 }
 
-function charashExportFiles(records, includeMemo, update) {
-  let totalBytes = 0;
-  return records.map((record, index) => {
-    const text = JSON.stringify(toCharash(record, includeMemo, update));
+async function charashExportFiles(records, { includeMemo, update, includePortrait, replacePortrait }) {
+  const files = [];
+  const contents = {};
+  let textBytes = 0;
+  let imageBytes = 0;
+  for (const [index, record] of records.entries()) {
+    const payload = toCharash(record, includeMemo, update);
+    const folder = records.length === 1 ? '' : `${index + 1}/`;
+    if (includePortrait && record.portrait && (!payload.charash || replacePortrait)) {
+      let image;
+      try { image = await charashExportImage(record.portrait); }
+      catch (error) { throw new RequestError(422, `「${record.name}」の立ち絵を出力できませんでした。${simplify(error, '画像URLを確認するか、画像ファイルから登録してください。')}`); }
+      imageBytes += image.bytes.length;
+      if (imageBytes > 60_000_000) throw new RequestError(413, '立ち絵が合計60 MBを超えています。シートを分けて出力してください。');
+      contents[folder + image.file] = image.bytes;
+      payload.images = [{ file: image.file, mimeType: image.mimeType, label: '立ち絵', main: true }];
+    }
+    const text = JSON.stringify(payload);
     const size = Buffer.byteLength(text);
     if (size > 5_000_000) throw new RequestError(413, `「${record.name}」の出力データが5 MBを超えています。`);
-    totalBytes += size;
-    if (totalBytes > 20_000_000) throw new RequestError(413, '出力データが合計20 MBを超えています。シートを分けて出力してください。');
-    return { name: records.length === 1 ? 'character.json' : `${String(index + 1).padStart(3, '0')}.json`, text };
-  });
+    textBytes += size;
+    if (textBytes > 20_000_000) throw new RequestError(413, '出力データが合計20 MBを超えています。シートを分けて出力してください。');
+    contents[folder + 'character.json'] = Buffer.from(text);
+    files.push({ name: records.length === 1 ? 'character.json' : `${String(index + 1).padStart(3, '0')}.json`, text });
+  }
+  const zip = () => Buffer.from(zipSync(contents, { level: 0 })).toString('base64');
+  return { files: imageBytes ? [{ name: 'character.zip', base64: zip() }] : files, zip };
 }
 
 function simplify(error, message) {
@@ -109,6 +127,7 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
   let mutations = Promise.resolve();
   let exporting = false;
   const pendingImports = new Map();
+  const watchingImports = new Map();
 
   async function browserChoice() {
     if (!getDefaultBrowser) return 'auto';
@@ -128,8 +147,30 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
     return true;
   }
 
-  async function closeImportBrowser(bridge, site) {
-    await bridge.closeImport(site).catch(error => console.error(error.message));
+  async function closeImportBrowser(close) {
+    await close().catch(error => console.error(error.message));
+  }
+
+  async function discardImport(site) {
+    watchingImports.get(site)?.abort();
+    const previous = pendingImports.get(site);
+    pendingImports.delete(site);
+    if (previous) await closeImportBrowser(previous.close);
+  }
+
+  async function previewImport(site, result, close, signal) {
+    const library = await readLibrary();
+    signal?.throwIfAborted();
+    const candidates = newExternalSheets(result.sheets, library.sheets, site);
+    if (candidates.length) pendingImports.set(site, { sheets: candidates, close });
+    else await closeImportBrowser(close);
+    return json({
+      sheets: candidates.map(sheet => site === 'iachara'
+        ? { name: sheet.name, edition: sheet.edition, skills: sheet.skills.length }
+        : { name: sheet.name, system: sheet.system, edition: sheet.edition }),
+      skipped: result.sheets.length - candidates.length, failed: result.failed,
+      ...(site === 'charash' ? { characters: result.characters } : {}),
+    });
   }
 
   async function readLibrary() {
@@ -201,10 +242,14 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
           throw new RequestError(422, simplify(error, '公開範囲とURLを確認してください。TXTまたはココフォリア駒JSONも取り込めます。'));
         }
       }
-      const batchImport = /^\/api\/import\/(iachara|charash)\/(open|preview|save)$/.exec(path);
+      const batchImport = /^\/api\/import\/(iachara|charash)\/(open|watch|preview|save|cancel)$/.exec(path);
       if (batchImport && method === 'POST') {
         const [, site, action] = batchImport;
         const siteName = site === 'iachara' ? 'いあきゃら' : 'キャラッシュ';
+        if (action === 'cancel') {
+          await discardImport(site);
+          return json({ ok: true });
+        }
         if (action === 'save') {
           const batch = pendingImports.get(site);
           if (!batch?.sheets.length) throw new RequestError(400, '追加するシートがありません。先にキャラ一覧を読み込んでください。');
@@ -214,14 +259,35 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
           });
           if (pendingImports.get(site) === batch) {
             pendingImports.delete(site);
-            await closeImportBrowser(batch.bridge, site);
+            await closeImportBrowser(batch.close);
           }
           return json(added, 201);
         }
-        const previous = pendingImports.get(site);
-        pendingImports.delete(site);
-        if (previous) await closeImportBrowser(previous.bridge, site);
-        let bridge;
+        if (action === 'watch') {
+          if (watchingImports.has(site)) throw new RequestError(409, 'ログイン待ちの取り込みがあります。');
+          const controller = new AbortController();
+          watchingImports.set(site, controller);
+          let close;
+          try {
+            const previous = pendingImports.get(site);
+            pendingImports.delete(site);
+            if (previous) await closeImportBrowser(previous.close);
+            const choice = await selectImportBrowser(body.browser ?? 'auto', await browserChoice());
+            controller.signal.throwIfAborted();
+            if (await openUnsupportedBrowser(choice, importPages[site])) return json({ manual: true });
+            const watched = await watchBulkImport(site, choice, join(dataDirectory, 'browser-import-' + site), controller.signal);
+            close = watched.close;
+            return await previewImport(site, watched.result, close, controller.signal);
+          } catch (error) {
+            if (close) await closeImportBrowser(close);
+            if (controller.signal.aborted) return json({ cancelled: true });
+            throw new RequestError(422, simplify(error, siteName + 'でログインとキャラ一覧を確認できませんでした。ブラウザーを選び直すか、書き出したファイルを取り込んでください。'));
+          } finally {
+            watchingImports.delete(site);
+          }
+        }
+        await discardImport(site);
+        let close;
         try {
           const choice = await selectImportBrowser(body.browser ?? 'default', await browserChoice());
           if (action === 'open') {
@@ -229,22 +295,12 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
             const opened = await bridgeFor(choice).openImportLogin(site);
             return json({ ...opened, browser: choice.id, browserName: choice.name });
           }
-          bridge = bridgeFor(choice);
+          const bridge = bridgeFor(choice);
+          close = () => bridge.closeImport(site);
           const result = await (site === 'iachara' ? bridge.readIacharaList() : bridge.readCharashList());
-          const library = await readLibrary();
-          const candidates = newExternalSheets(result.sheets, library.sheets, site);
-          if (candidates.length) pendingImports.set(site, { sheets: candidates, bridge });
-          else await closeImportBrowser(bridge, site);
-          return json({
-            sheets: candidates.map(sheet => site === 'iachara'
-              ? { name: sheet.name, edition: sheet.edition, skills: sheet.skills.length }
-              : { name: sheet.name, system: sheet.system, edition: sheet.edition }),
-            skipped: result.sheets.length - candidates.length,
-            failed: result.failed,
-            ...(site === 'charash' ? { characters: result.characters } : {}),
-          });
+          return await previewImport(site, result, close);
         } catch (error) {
-          if (bridge) await closeImportBrowser(bridge, site);
+          if (close) await closeImportBrowser(close);
           if (error instanceof RequestError) throw error;
           const context = action === 'open' ? 'ログイン用ブラウザーを開けませんでした。' : 'キャラ一覧を読み込めませんでした。';
           throw new RequestError(422, simplify(error, siteName + 'の' + context));
@@ -257,14 +313,15 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
           return { value, sheets: [...sheets, ...value] };
         }), 201);
       }
-      const exportPath = path.match(/^\/api\/export\/(iachara|hokanjo|charaeno|charash|shinobi|insane|dx3)\/(open|apply)$/);
+      const exportPath = path.match(/^\/api\/export\/(iachara|hokanjo|charaeno|charash|shinobi|insane|dx3)\/(open|apply|file)$/);
       if (exportPath && method === 'POST') {
         if (exporting) throw new RequestError(409, '他のサイト出力を処理中です。');
         const [, site, action] = exportPath;
-        if (site === 'charash' && action !== 'open') throw new RequestError(404, 'キャラッシュではインポート確認画面を使用します。');
+        if (site === 'charash' && action === 'apply') throw new RequestError(404, 'キャラッシュではインポート確認画面を使用します。');
+        if (action === 'file' && site !== 'charash') throw new RequestError(404, '出力先を確認してください。');
         exporting = true;
         try {
-          const batch = site === 'charash' && Object.hasOwn(body, 'ids');
+          const batch = site === 'charash' && action === 'open' && Object.hasOwn(body, 'ids');
           let records;
           if (batch) {
             if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > charashFileLimit || body.ids.some(id => typeof id !== 'string')) {
@@ -280,17 +337,24 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
             records = [createRecord(body.sheet)];
           }
           const allowedSystem = { shinobi: 'shinobigami', insane: 'insane', dx3: 'dx3' }[site] ?? 'coc';
-          if (records.some(record => record.system !== allowedSystem)) throw new RequestError(422, 'このゲームシステムに対応した出力先を選んでください。');
-          const choice = await browserChoice();
+          const fileExport = action === 'file';
+          if (records.some(record => record.system !== allowedSystem && !(fileExport && record.system === 'emoklore'))) {
+            throw new RequestError(422, 'このゲームシステムに対応した出力先を選んでください。');
+          }
           if (site === 'charash') {
-            const files = charashExportFiles(records, body.includeMemo === true, !batch && body.updateCharash === true);
+            const { files, zip } = await charashExportFiles(records, {
+              includeMemo: body.includeMemo === true, update: !batch && body.updateCharash === true,
+              includePortrait: body.includePortrait === true, replacePortrait: body.replacePortrait === true,
+            });
+            if (fileExport) return json(files[0]);
+            const choice = await browserChoice();
             if (await openUnsupportedBrowser(choice, templates.charash())) {
               if (!batch) return json({ manual: true });
-              const contents = Object.fromEntries(files.map(({ text }, index) => [`${index + 1}/character.json`, Buffer.from(text)]));
-              return json({ manual: true, zip: Buffer.from(zipSync(contents)).toString('base64') });
+              return json({ manual: true, zip: files[0].base64 ?? zip() });
             }
             return json(await bridgeFor(choice).previewCharashExport(files));
           }
+          const choice = await browserChoice();
           const [record] = records;
           if (action === 'open' && await openUnsupportedBrowser(choice, templates[site](record.edition))) {
             return json({ manual: true });
@@ -313,5 +377,9 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
     }
   }
 
-  return { handle, close: async () => { await mutations; await Promise.all([...bridges.values()].map(bridge => bridge.close())); } };
+  return { handle, close: async () => {
+    await mutations;
+    for (const site of Object.keys(importPages)) await discardImport(site);
+    await Promise.all([...bridges.values()].map(bridge => bridge.close()));
+  } };
 }

@@ -1,6 +1,6 @@
 import { abilities, backupFormat, blank, categories, ccfolia, cocFigures, cocScoreLabels, imageUrl, normalize, number, pointTotal, rollCocBase, sources, statusFor, webUrl } from './model.mjs';
 import { cellCoords, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, ruleKey, ruleName, ruleOptions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiId, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
-import { charashFileLimit, charashToken, toCharash, toShinobi } from './game-formats.mjs';
+import { charashFileLimit, charashToken, toShinobi } from './game-formats.mjs';
 import { toExtraWarehouse } from './extra-formats.mjs';
 
 const main = document.querySelector('#main');
@@ -420,6 +420,7 @@ function discard() {
 }
 
 function showDialog(title, markup, buttons = '') {
+  cancelBulkImport();
   content.innerHTML = `<header class="dialog-header"><h2 id="dialog-title">${h(title)}</h2>${button('close', '閉じる', 'quiet')}</header>
     <div class="dialog-body">${markup}</div>${buttons ? `<footer class="dialog-actions actions">${buttons}</footer>` : ''}`;
   if (!dialog.open) dialog.showModal();
@@ -440,26 +441,29 @@ function showImport() {
 
 const bulkSiteNames = { iachara: 'いあきゃら', charash: 'キャラッシュ' };
 const importBrowsers = { auto: '自動選択（推奨）', chrome: 'Google Chrome', msedge: 'Microsoft Edge', firefox: 'Firefox', default: 'OSの既定のブラウザー' };
-const bulkBrowserChoice = () => ({ browser: content.querySelector('#bulk-import-browser').value });
+let activeBulkImport;
+
+function cancelBulkImport() {
+  if (!activeBulkImport) return;
+  const { site } = activeBulkImport;
+  activeBulkImport = null;
+  void request(`import/${site}/cancel`, 'POST', {}).catch(() => {});
+}
 
 function showBulkImport(site) {
   const name = bulkSiteNames[site];
   const systems = site === 'charash' ? 'エモクロア、ガイアケア、クトゥルフ6版・7版、10_st（ロスト）のシートが対象です。' : '6版・7版の自分のシートが対象です。';
   const title = site === 'iachara' ? 'いあきゃらのマイページから一括取り込み' : name + 'から一括取り込み';
   showDialog(title, `
-    <p>ログイン用ブラウザーで${name}にログインします。キャラ一覧が表示されたら、そのブラウザーを終了して「キャラ一覧を読み込む」を押してください。</p>
+    <p>ブラウザーで${name}にログインすると、キャラ一覧を自動で読み込みます。</p>
     <p class="help">${systems} 登録済みのシートはスキップします。</p>
-    <label class="field"><span>ログイン用ブラウザー</span><select id="bulk-import-browser">${options(importBrowsers, site === 'iachara' ? 'auto' : 'default')}</select></label>
-    <div class="actions">${button('open-' + site + '-import', 'ログイン用ブラウザーを開く')}${button('preview-' + site + '-import', 'キャラ一覧を読み込む', 'primary')}</div>
+    <label class="field"><span>ログイン用ブラウザー</span><select id="bulk-import-browser">${options(importBrowsers, 'auto')}</select></label>
+    <div class="actions">${button('watch-import', 'ログイン用ブラウザーを開く', 'primary', `data-site="${site}"`)}</div>
     <div id="dialog-result" class="result" aria-live="polite"></div>`,
   button('import', '取り込みに戻る', 'quiet') + button('finish-' + site + '-import', 'ライブラリーに追加', 'primary', 'hidden'));
 }
 
-async function previewBulkImport(site) {
-  const complete = content.querySelector(`[data-action="finish-${site}-import"]`);
-  complete.hidden = true;
-  setResult(bulkSiteNames[site] + 'のキャラ一覧を読み込んでいます…');
-  const { sheets: candidates, skipped, failed, characters } = await request(`import/${site}/preview`, 'POST', bulkBrowserChoice());
+function showBulkPreview(site, { sheets: candidates, skipped, failed, characters }) {
   const summary = [`追加予定 ${candidates.length}件`, `登録済み ${skipped}件`];
   if (characters != null) summary.unshift(`キャラクター一覧 ${characters}人`);
   if (failed) summary.push(site === 'charash' ? `対象のシートを取得できなかったキャラクター ${failed}人` : `読み込めなかったシート ${failed}件`);
@@ -474,7 +478,33 @@ async function previewBulkImport(site) {
   if (candidates.length > 20) names.push(`ほか ${candidates.length - 20}件`);
   const breakdown = [...counts].map(([rule, count]) => `${rule} ${count}件`).join('  ·  ');
   setResult([summary.join('  ·  '), breakdown, ...names].filter(Boolean).join('\n'), failed > 0);
-  complete.hidden = !candidates.length;
+  content.querySelector(`[data-action="finish-${site}-import"]`).hidden = !candidates.length;
+}
+
+async function watchImport(site, target) {
+  if (activeBulkImport) return;
+  const flow = { site };
+  activeBulkImport = flow;
+  const selection = content.querySelector('#bulk-import-browser');
+  selection.disabled = true;
+  target.disabled = true;
+  setResult('ブラウザーでログインしてください。完了するとキャラ一覧を自動で読み込みます。');
+  try {
+    const result = await request(`import/${site}/watch`, 'POST', { browser: selection.value });
+    if (activeBulkImport !== flow) return;
+    if (result.manual) setResult('サイトから書き出したファイルを取り込むか、別のブラウザーを選んでください。');
+    else if (!result.cancelled) showBulkPreview(site, result);
+    if (!result.sheets?.length) activeBulkImport = null;
+  } catch (error) {
+    if (activeBulkImport !== flow) return;
+    activeBulkImport = null;
+    setResult(error.message, true);
+  } finally {
+    if (activeBulkImport !== flow) {
+      selection.disabled = false;
+      target.disabled = false;
+    }
+  }
 }
 
 function download(name, value) {
@@ -512,6 +542,7 @@ function showCharashBatchExport() {
         <input type="checkbox" data-charash-sheet value="${h(row.id)}"${row.id === sheet?.id ? ' checked' : ''}>
         <span>${h(row.name)}</span><small>${row.edition === 7 ? '7版' : '6版'}</small></label>`).join('')}</div>
       <label class="option-line"><input id="charash-batch-memo" type="checkbox">背景・メモも出力する</label>
+      <label class="option-line"><input id="charash-batch-portrait" type="checkbox" checked>立ち絵も出力する</label>
     </fieldset>
     <p id="charash-batch-count" class="help" aria-live="polite"></p>
     <div id="dialog-result" class="result" aria-live="polite"></div>`
@@ -547,7 +578,10 @@ async function sendCharashBatch() {
   fields.disabled = true;
   setResult('キャラッシュの確認画面を開いています…');
   try {
-    const result = await request('export/charash/open', 'POST', { ids, includeMemo: fields.querySelector('#charash-batch-memo').checked });
+    const result = await request('export/charash/open', 'POST', {
+      ids, includeMemo: fields.querySelector('#charash-batch-memo').checked,
+      includePortrait: fields.querySelector('#charash-batch-portrait').checked,
+    });
     if (result.login) {
       setResult(`キャラッシュにログインし、一覧が表示されたらログイン用ブラウザーを終了（${quitBrowserShortcut}）して、もう一度「確認画面に送る」を押してください。`);
     } else if (result.manual) {
@@ -567,7 +601,7 @@ const exportHelp = {
   hokanjo: '連携ブラウザーで新規作成フォームに入力します。入力内容と公開範囲を確認し、保管所で「新規保存」してください。',
   iachara: '連携ブラウザーでログインし、同じ版の「キャラを作る」を押します。編集画面が開いたら、ここで「編集画面に反映」を押し、いあきゃらで保存してください。サイトの新規作成操作で空のシートが作成されます。',
   charaeno: '連携ブラウザーでログインします。新規作成画面に自動反映されなかった場合は、ここで「編集画面に反映」を押します。内容を確認し、Charaenoで保存してください。',
-  charash: 'キャラッシュ用JSONを保存します。キャラッシュにログインしたら、キャラクター一覧の歯車から「インポート」を開き、保存したファイルを選んでください。',
+  charash: '保存したファイルを、キャラッシュのキャラクター一覧の歯車にある「インポート」で選んでください。',
   shinobi: 'キャラクターシート倉庫の新規作成フォームに入力します。連携ブラウザーで内容と公開範囲を確認し、秘匿項目を含める場合は秘匿情報閲覧パスを設定して「登録」を押してください。',
   insane: 'キャラクターシート倉庫の新規作成フォームに入力します。秘密・狂気・秘匿特技はPC内に残ります。',
   dx3: 'キャラクターシート倉庫の新規作成フォームに入力します。倉庫側の自動計算結果はフォームで確認してください。',
@@ -583,15 +617,17 @@ function showExport() {
   showDialog('キャラクターシートを出力', `<div class="export-destinations" aria-label="出力先">${Object.entries(destinations[sheet.system]).map(([key, label]) =>
     button('destination', label, 'secondary', `data-site="${key}" aria-pressed="${key === destination}"`)).join('')}</div>
     <p class="help">${h(direct ? '既定のブラウザーで、キャラッシュのインポート確認画面にシートを反映します。' : exportHelp[destination])}</p>
-    ${!piece && !ninja ? '<p class="help">数値の計算や項目は出力先の仕様に従います。立ち絵と秘匿メモはPC内に保存されます。</p>' : ''}
+    ${!piece && !ninja && !file ? '<p class="help">数値の計算や項目は出力先の仕様に従います。</p>' : ''}
     <label class="option-line"><input type="checkbox" id="include-memo" ${includeMemo ? 'checked' : ''}>背景・メモも出力する</label>
     ${ninja ? `<label class="option-line"><input type="checkbox" id="include-secrets" ${includeSecrets ? 'checked' : ''}>秘匿特技・秘匿忍法・秘密・奥義・忍具を含める</label>` : ''}
     ${canUpdate ? `<label class="option-line"><input type="checkbox" id="charash-update" ${updateCharash ? 'checked' : ''}>参照URLの既存キャラクターを更新先にする</label>` : ''}
+    ${file && sheet.portrait ? `<label id="portrait-export-new" class="option-line" ${updateCharash && canUpdate ? 'hidden' : ''}><input type="checkbox" id="charash-portrait" checked>立ち絵も出力する（ZIP）</label>` : ''}
+    ${canUpdate && sheet.portrait ? `<label id="portrait-export-update" class="option-line" ${updateCharash ? '' : 'hidden'}><input type="checkbox" id="charash-replace-portrait">更新先の画像をこの立ち絵で置き換える（差分画像も含む）</label>` : ''}
     ${file ? '<a href="https://charash.jp/" target="_blank" rel="noopener noreferrer">キャラッシュを開く ↗</a>' : ''}
     <div id="dialog-result" class="result" aria-live="polite"></div>
     ${piece ? '<label class="field"><span>駒データ</span><textarea id="piece-json" rows="7" readonly></textarea></label>' : ''}`,
   piece ? button('piece-file', 'JSONを保存') + button('piece-copy', '駒をコピー', 'primary')
-    : file ? button('charash-file', 'キャラッシュ用JSONを保存', direct ? 'secondary' : 'primary')
+    : file ? button('charash-file', 'キャラッシュ用ファイルを保存', direct ? 'secondary' : 'primary')
       + (direct ? button('charash-batch', '複数シートを選ぶ') + button('export-open', 'キャラッシュに直接出力', 'primary') : '')
       : (ninja ? button('shinobi-file', '倉庫形式JSONを保存') : warehouse ? button('extra-warehouse-file', '倉庫形式JSONを保存') :
         destination === 'hokanjo' ? '' : button('export-apply', '編集画面に反映'))
@@ -673,12 +709,12 @@ async function siteExport(action) {
   const value = normalizeDraft();
   if (destination !== 'shinobi' || !includeSecrets) delete value.privateMemo;
   if (destination !== 'charash') delete value.source.original;
-  delete value.portrait;
+  if (destination !== 'charash') delete value.portrait;
   setResult('連携ブラウザーを確認しています…');
-  const result = await request(`export/${destination}/${action}`, 'POST', { sheet: value, includeMemo, includeSecrets, updateCharash });
+  const result = await request(`export/${destination}/${action}`, 'POST', { sheet: value, includeMemo, includeSecrets, ...charashImageOptions() });
   if (result.manual) {
     setResult(destination === 'charash'
-      ? '既定のブラウザーでキャラッシュを開きました。このブラウザーでは「キャラッシュ用JSONを保存」を使い、サイトのインポートでファイルを選んでください。'
+      ? '既定のブラウザーでキャラッシュを開きました。「キャラッシュ用ファイルを保存」からサイトで取り込めます。'
       : '既定のブラウザーで出力先を開きました。このブラウザーではフォームへの自動反映はできません。');
     return;
   }
@@ -696,6 +732,20 @@ async function siteExport(action) {
   setResult(result.applied ? '編集画面に反映しました。連携ブラウザーで内容を確認して保存してください。'
     : destination === 'iachara' ? `${sheet.edition}版の新規編集画面を開いたら「編集画面に反映」を押してください。`
       : 'Charaenoにログインしたら「編集画面に反映」を押してください。');
+}
+
+function charashImageOptions() {
+  const replacePortrait = content.querySelector('#charash-replace-portrait')?.checked === true;
+  return { updateCharash, replacePortrait, includePortrait: updateCharash ? replacePortrait : content.querySelector('#charash-portrait')?.checked === true };
+}
+
+async function saveCharashFile() {
+  const file = await request('export/charash/file', 'POST', { sheet: normalizeDraft(), includeMemo, ...charashImageOptions() });
+  if (file.base64) {
+    downloadBlob(sheet.name + '.charash.zip', new Blob([Uint8Array.from(atob(file.base64), char => char.charCodeAt(0))], { type: 'application/zip' }));
+  } else {
+    downloadBlob(sheet.name + '.charash.json', new Blob([file.text], { type: 'application/json;charset=utf-8' }));
+  }
 }
 
 async function perform(target) {
@@ -817,29 +867,14 @@ async function perform(target) {
     case 'preview-import': await previewImport(); break;
     case 'import-iachara': showBulkImport('iachara'); break;
     case 'import-charash': showBulkImport('charash'); break;
-    case 'open-iachara-import':
-    case 'open-charash-import': {
-      const importSite = action === 'open-charash-import' ? 'charash' : 'iachara';
-      content.querySelector(`[data-action="finish-${importSite}-import"]`).hidden = true;
-      setResult('連携ブラウザーを開いています…');
-      const { manual, login, browser, browserName } = await request(`import/${importSite}/open`, 'POST', bulkBrowserChoice());
-      const selection = content.querySelector('#bulk-import-browser');
-      if (selection.value === 'auto' && Object.hasOwn(importBrowsers, browser)) selection.value = browser;
-      setResult(manual
-        ? '既定のブラウザーでサイトを開きました。このブラウザーでは自動で読み込めないため、サイトから書き出したファイルを取り込んでください。'
-        : login
-          ? `${browserName || 'ログイン用ブラウザー'}でキャラ一覧が表示されたら、そのブラウザーを終了（${quitBrowserShortcut}）し、このアプリで「キャラ一覧を読み込む」を押してください。`
-          : '連携ブラウザーにキャラ一覧が表示されたら、読み込みを開始してください。');
-      break;
-    }
-    case 'preview-iachara-import': await previewBulkImport('iachara'); break;
-    case 'preview-charash-import': await previewBulkImport('charash'); break;
+    case 'watch-import': void watchImport(site, target); break;
     case 'finish-import':
     case 'finish-iachara-import':
     case 'finish-charash-import': {
       const items = action === 'finish-import'
         ? await request('import/save', 'POST', { sheets: preview })
         : await request(`import/${action === 'finish-charash-import' ? 'charash' : 'iachara'}/save`, 'POST', {});
+      activeBulkImport = null;
       sheets.push(...items);
       if (dirty) renderLibrary();
       else if (items.length) selectSheet(items[0]);
@@ -863,7 +898,7 @@ async function perform(target) {
     case 'charash-batch-zip':
       if (charashBatchZip) downloadBlob('キャラッシュ一括取り込み.zip', new Blob([Uint8Array.from(atob(charashBatchZip), char => char.charCodeAt(0))], { type: 'application/zip' }));
       break;
-    case 'charash-file': download(sheet.name + '.charash.json', toCharash(normalizeDraft(), includeMemo, updateCharash)); break;
+    case 'charash-file': await saveCharashFile(); break;
     case 'shinobi-file': download(sheet.name + '.shinobigami.json', toShinobi(normalize(sheet), includeMemo, includeSecrets)); break;
     case 'extra-warehouse-file': download(sheet.name + '.' + sheet.system + '.json', toExtraWarehouse(normalize(sheet), includeMemo)); break;
     case 'piece-file': download(sheet.name + '.ccfolia.json', ccfolia(normalize(sheet), includeMemo)); break;
@@ -884,7 +919,7 @@ document.addEventListener('click', async event => {
   target.disabled = true;
   try { await perform(target); }
   catch (error) { if (dialog.open) setResult(error.message, true); else notify(error.message, true); }
-  finally { target.disabled = false; busy = false; }
+  finally { target.disabled = target.dataset.action === 'watch-import' && !!activeBulkImport; busy = false; }
 });
 
 document.addEventListener('input', event => {
@@ -892,9 +927,16 @@ document.addEventListener('input', event => {
   if (target === search || target === filter || target === stateFilter) { renderLibrary(); return; }
   if (target.id === 'include-memo') { includeMemo = target.checked; renderPiece(); return; }
   if (target.id === 'include-secrets') { includeSecrets = target.checked; return; }
-  if (target.id === 'charash-update') { updateCharash = target.checked; return; }
+  if (target.id === 'charash-update') {
+    updateCharash = target.checked;
+    const fresh = content.querySelector('#portrait-export-new');
+    const update = content.querySelector('#portrait-export-update');
+    if (fresh) fresh.hidden = updateCharash;
+    if (update) update.hidden = !updateCharash;
+    return;
+  }
   if (target.id === 'charash-batch-search') { updateCharashBatchSelection(); return; }
-  if (target.id === 'charash-batch-all' || target.id === 'charash-batch-memo' || target.hasAttribute('data-charash-sheet')) {
+  if (['charash-batch-all', 'charash-batch-memo', 'charash-batch-portrait'].includes(target.id) || target.hasAttribute('data-charash-sheet')) {
     if (target.id === 'charash-batch-all') {
       for (const choice of content.querySelectorAll('.batch-sheet-row:not([hidden]) input')) choice.checked = target.checked;
     }
@@ -961,6 +1003,7 @@ document.addEventListener('keydown', event => {
   }
 });
 dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+dialog.addEventListener('close', () => { if (!dialog.open) cancelBulkImport(); });
 window.addEventListener('beforeunload', event => { if (dirty) event.preventDefault(); });
 
 try {

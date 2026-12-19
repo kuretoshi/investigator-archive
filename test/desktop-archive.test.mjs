@@ -148,6 +148,56 @@ test('ログイン用ブラウザーは許可した選択肢から解決する',
   await assert.rejects(selectImportBrowser(path, preferred), /一覧から/);
 });
 
+test('ログインを検知すると同じブラウザーで一覧を読み、ライブラリーへの追加後に閉じる', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'trpg-archive-watch-'));
+  const archive = createArchive(dir);
+  t.after(async () => { await archive.close(); await rm(dir, { recursive: true, force: true }); });
+  const opened = Promise.withResolvers();
+  const signedIn = Promise.withResolvers();
+  const url = 'https://iachara.com/mypage';
+  const reply = (path, body) => ({
+    url: () => 'https://apiv3.iachara.com' + path, request: () => ({ method: () => 'GET' }),
+    ok: () => true, json: async () => body,
+  });
+  const guest = reply('/v3/user/information', { id: 'GUEST' });
+  const account = reply('/v3/user/information', { id: 'test-account' });
+  const list = reply('/v3/user/charasheet', [
+    { id: 123, data: { version: '7th', profile: { name: 'テストシート' }, abilities: {} } },
+  ]);
+  let waitingForLogin = true;
+  let closed = 0;
+  const page = {
+    url: () => url, isClosed: () => false,
+    goto: async target => { assert.equal(target, url); opened.resolve(); },
+    reload: async () => {},
+    waitForResponse: async filter => {
+      if (waitingForLogin) {
+        waitingForLogin = false;
+        assert.equal(await filter(guest), false);
+        await signedIn.promise;
+        assert.equal(await filter(account), true);
+        return account;
+      }
+      return [account, list].find(filter);
+    },
+  };
+  const browser = { pages: () => [page], close: async () => { closed++; } };
+  const launch = t.mock.method(chromium, 'launchPersistentContext', async () => browser);
+  const post = (path, body) => archive.handle(Object.assign(new Request(origin + '/api/import/iachara/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' }, body: JSON.stringify(body),
+  }), { initiatorOrigin: origin }));
+  const watching = post('watch', { browser: 'default' });
+  await opened.promise;
+  assert.equal(closed, 0);
+  signedIn.resolve();
+  const preview = await (await watching).json();
+  assert.deepEqual(preview.sheets, [{ name: 'テストシート', edition: 7, skills: 0 }]);
+  assert.equal(launch.mock.callCount(), 1);
+  assert.equal(closed, 0);
+  assert.equal((await post('save', {})).status, 201);
+  assert.equal(closed, 1);
+});
+
 test('既定ブラウザーでサイトを開き、自動連携に未対応なら手動操作を案内する', async () => {
   const opened = [];
   const archive = createArchive(join(tmpdir(), 'unused-default-browser-test'), {

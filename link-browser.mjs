@@ -130,6 +130,30 @@ export async function openLoginBrowser(choice, profile, url) {
   return child;
 }
 
+export async function openImportSession(choice, profile) {
+  if (typeof choice === 'string' || geckoBrowsers.has(choice.id)) {
+    const { instance, firefox } = await launchBrowser(choice, { headless: false, timeout: 25_000, viewport: null }, profile);
+    return { browser: instance, puppeteer: firefox };
+  }
+  const directory = profileFor(choice, profile);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const [{ default: puppeteer }, { PipeTransport }] = await Promise.all([
+    import('puppeteer-core'), import('puppeteer-core/internal/node/PipeTransport.js'),
+  ]);
+  const child = spawn(choice.path, [
+    '--user-data-dir=' + directory, '--remote-debugging-pipe', '--no-first-run', '--no-default-browser-check', 'about:blank',
+  ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+  await once(child, 'spawn');
+  try {
+    const transport = new PipeTransport(child.stdio[3], child.stdio[4]);
+    const browser = await puppeteer.connect({ transport, defaultViewport: null, protocolTimeout: 25_000 });
+    return { browser, puppeteer: true };
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
+}
+
 export async function launchBrowser(choice, options, profile) {
   if (typeof choice === 'object') {
     if (!choice.id) throw new Error('既定のブラウザーは自動連携に対応していません。公開URL、TXT、JSONからの取り込みを利用できます。');

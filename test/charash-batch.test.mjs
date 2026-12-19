@@ -151,7 +151,7 @@ test('クトゥルフの直接出力はキャラッシュの確認画面まで�
       assert.equal(address, 'https://charash.jp/');
       if (file) {
         assert.equal(file.selector, '[role="dialog"][aria-label="インポート"]');
-        files.push(file.entries.map(entry => JSON.parse(entry.text)));
+        files.push(file.entries.flatMap(entry => entry.base64 ? importCharashZip(entry.base64) : [JSON.parse(entry.text)]));
       }
       return true;
     },
@@ -190,6 +190,19 @@ test('クトゥルフの直接出力はキャラッシュの確認画面まで�
   assert.equal(fallback.manual, true);
   assert.deepEqual(opened, ['https://charash.jp/']);
   assert.deepEqual(importCharashZip(fallback.zip).map(ruleKey), ['6', '7']);
+  const portrait = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a9Z0AAAAASUVORK5CYII=';
+  const sheet = { name: '立ち絵つき', edition: 7, portrait, source: { kind: 'charash', url: view + '/coc7' } };
+  const direct = await post('export/charash/open', { sheet, includePortrait: true });
+  assert.equal(direct.status, 200);
+  assert.equal(files.at(-1)[0].portrait, portrait);
+  const file = async body => (await post('export/charash/file', { sheet, includePortrait: true, ...body })).json();
+  assert.equal(importCharashZip((await file({})).base64)[0].portrait, portrait);
+  const updating = await file({ updateCharash: true });
+  assert.equal(JSON.parse(updating.text).images, undefined);
+  assert.equal(importCharashZip((await file({ updateCharash: true, replacePortrait: true })).base64)[0].portrait, portrait);
+  const local = await post('export/charash/file', { sheet: { ...sheet, portrait: 'http://127.0.0.1/portrait.png' }, includePortrait: true });
+  assert.equal(local.status, 422);
+  assert.match((await local.json()).error, /公開画像のURL/);
   await manual.close();
 });
 

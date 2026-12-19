@@ -1,4 +1,4 @@
-import { launchBrowser, openLoginBrowser } from './link-browser.mjs';
+import { launchBrowser, openImportSession, openLoginBrowser } from './link-browser.mjs';
 import { fromCharaeno, fromHokanjo, fromIachara, toCharaenoTransfer, toHokanjo, toIachara } from './public/formats.mjs';
 import { charashSystems, charashToken, fromCharash, fromCharashSheets, fromShinobi, toShinobi } from './public/game-formats.mjs';
 import { fromDxWarehouse, fromDxYtsheet, fromInsaneWarehouse, toExtraWarehouse } from './public/extra-formats.mjs';
@@ -259,10 +259,10 @@ export function fillShinobiForm(data) {
   return get('base.name').value;
 }
 
-function waitForPage(page, firefox, condition) {
+function waitForPage(page, firefox, condition, timeout = time) {
   return firefox
-    ? page.waitForFunction(condition, { timeout: time })
-    : page.waitForFunction(condition, undefined, { timeout: time });
+    ? page.waitForFunction(condition, { timeout })
+    : page.waitForFunction(condition, undefined, { timeout });
 }
 
 async function stageCharashExport(page, firefox, entries) {
@@ -281,7 +281,10 @@ async function stageCharashExport(page, firefox, entries) {
     const input = document.querySelector(selector + ' input[type="file"]:enabled');
     if (!input) return false;
     const files = new DataTransfer();
-    for (const { name, text } of entries) files.items.add(new File([text], name, { type: 'application/json' }));
+    for (const { name, text, base64 } of entries) {
+      const content = base64 ? Uint8Array.from(atob(base64), char => char.charCodeAt(0)) : text;
+      files.items.add(new File([content], name, { type: base64 ? 'application/zip' : 'application/json' }));
+    }
     input.files = files.files;
     input.dispatchEvent(new Event('change', { bubbles: true }));
     return true;
@@ -650,60 +653,95 @@ export function createBridge(profile, browserChoice = 'auto') {
     }
     return { preview: true, ...await stageCharashExport(page, firefox, entries) };
   }
-  async function readIacharaList() {
-    const page = await openImportTab('iachara');
-    const loginMessage = '「ログイン用ブラウザーを開く」からいあきゃらにログインしてください。キャラ一覧が表示されたら、そのブラウザーを終了して読み込んでください。';
-    if (!page || page.isClosed() || page.url().split(/[?#]/)[0].replace(/\/$/, '') !== templates.iachara()) {
-      throw new Error(loginMessage);
-    }
-    // The site's own page sends these requests. Guest sessions can also get a list.
-    const response = path => page.waitForResponse(reply => reply.url() === iaApi + path
-      && reply.request().method() === 'GET', { timeout: time });
-    // Firefox BiDi can report a revalidated response as 304 with its cached body.
-    const usable = reply => reply.ok() || reply.status() === 304;
-    let reply;
-    try {
-      const account = response('/v3/user/information').then(async result => {
-        const id = usable(result) ? (await result.json())?.id : null;
-        if (typeof id !== 'string' || !id || id === 'GUEST') throw new Error(loginMessage);
-      });
-      [, reply] = await Promise.all([
-        account,
-        response('/v3/user/charasheet'),
-        page.reload(navigation),
-      ]);
-    } catch {
-      throw new Error(loginMessage);
-    }
-    if (!usable(reply)) throw new Error(loginMessage);
-    return convertIacharaList(await reply.json());
-  }
+  return { open, apply, previewCharashExport, openImportLogin, closeImport,
+    readIacharaList: async () => loadIacharaList(await openImportTab('iachara')),
+    readCharashList: async () => loadCharashList(await openImportTab('charash'), firefox),
+    close: async () => { await context?.close(); } };
+}
 
-  async function readCharashList() {
-    const page = await openImportTab('charash');
-    const loginMessage = 'ログイン用ブラウザーでキャラッシュにログインし、キャラクター一覧が表示されたら、ブラウザーを終了して読み込みをやり直してください。';
-    try {
-      await waitForPage(page, firefox, () => !!document.querySelector('.cs-hlabel b, a[href="/login"]') || location.pathname === '/login');
-    } catch { throw new Error(loginMessage); }
-    const list = await page.evaluate(readCharashPageList);
-    if (!list) throw new Error(loginMessage);
-    if (list.ids.length !== list.total) throw new Error('キャラッシュの一覧から全員を確認できませんでした。一覧の絞り込みを解除するか、書き出したZIPを取り込んでください。');
-    const sheets = [];
-    for (let i = 0; i < list.ids.length; i += 80) {
-      const ids = list.ids.slice(i, i + 80);
-      const response = await page.evaluate(downloadCharashCharacters, { ids, systems: charashSystems });
-      if (response.status === 401 || response.status === 403) throw new Error(loginMessage);
-      if (response.status === 429) throw new Error('キャラッシュの書き出し回数の上限に達しました。時間を空けてから再試行してください。');
-      if (!response.base64) throw new Error(`キャラッシュから一覧データを書き出せませんでした（HTTP ${response.status}）。`);
-      const contents = Buffer.from(response.base64, 'base64');
-      const records = contents.subarray(0, 2).toString('ascii') === 'PK'
-        ? importCharashZip(response.base64, { allowEmpty: true, jsonOnly: true })
-        : fromCharashSheets(JSON.parse(contents.toString('utf8')));
-      const requested = new Set(ids);
-      sheets.push(...records.filter(sheet => sheet.name && requested.has(charashToken(sheet.source.url))));
-    }
-    const imported = new Set(sheets.map(sheet => charashToken(sheet.source.url)).filter(Boolean));
-    return { sheets, characters: list.total, failed: Math.max(0, list.total - imported.size) };
+const iacharaResponse = (reply, path) => reply.url() === iaApi + path && reply.request().method() === 'GET';
+
+async function iacharaSignedIn(reply) {
+  if (!iacharaResponse(reply, '/v3/user/information') || !(reply.ok() || reply.status() === 304)) return false;
+  const id = (await reply.json().catch(() => null))?.id;
+  return typeof id === 'string' && !!id && id !== 'GUEST';
+}
+
+async function loadIacharaList(page) {
+  const loginMessage = 'いあきゃらのログイン状態を確認できませんでした。ログイン用ブラウザーを開き直してください。';
+  if (!page || page.isClosed() || page.url().split(/[?#]/)[0].replace(/\/$/, '') !== templates.iachara()) {
+    throw new Error(loginMessage);
   }
-  return { open, apply, previewCharashExport, openImportLogin, readIacharaList, readCharashList, closeImport, close: async () => { await context?.close(); } };
+  // The site's own page sends these requests. Guest sessions can also get a list.
+  const response = path => page.waitForResponse(reply => iacharaResponse(reply, path), { timeout: time });
+  // Firefox BiDi can report a revalidated response as 304 with its cached body.
+  const usable = reply => reply.ok() || reply.status() === 304;
+  let reply;
+  try {
+    const account = response('/v3/user/information').then(async result => {
+      if (!await iacharaSignedIn(result)) throw new Error(loginMessage);
+    });
+    [, reply] = await Promise.all([
+      account,
+      response('/v3/user/charasheet'),
+      page.reload(navigation),
+    ]);
+  } catch {
+    throw new Error(loginMessage);
+  }
+  if (!usable(reply)) throw new Error(loginMessage);
+  return convertIacharaList(await reply.json());
+}
+
+async function loadCharashList(page, firefox) {
+  const loginMessage = 'キャラッシュのログイン状態を確認できませんでした。ログイン用ブラウザーを開き直してください。';
+  try {
+    await waitForPage(page, firefox, () => !!document.querySelector('.cs-hlabel b, a[href="/login"]') || location.pathname === '/login');
+  } catch { throw new Error(loginMessage); }
+  const list = await page.evaluate(readCharashPageList);
+  if (!list) throw new Error(loginMessage);
+  if (list.ids.length !== list.total) throw new Error('キャラッシュの一覧から全員を確認できませんでした。一覧の絞り込みを解除するか、書き出したZIPを取り込んでください。');
+  const sheets = [];
+  for (let i = 0; i < list.ids.length; i += 80) {
+    const ids = list.ids.slice(i, i + 80);
+    const response = await page.evaluate(downloadCharashCharacters, { ids, systems: charashSystems });
+    if (response.status === 401 || response.status === 403) throw new Error(loginMessage);
+    if (response.status === 429) throw new Error('キャラッシュの書き出し回数の上限に達しました。時間を空けてから再試行してください。');
+    if (!response.base64) throw new Error(`キャラッシュから一覧データを書き出せませんでした（HTTP ${response.status}）。`);
+    const contents = Buffer.from(response.base64, 'base64');
+    const records = contents.subarray(0, 2).toString('ascii') === 'PK'
+      ? importCharashZip(response.base64, { allowEmpty: true, jsonOnly: true })
+      : fromCharashSheets(JSON.parse(contents.toString('utf8')));
+    const requested = new Set(ids);
+    sheets.push(...records.filter(sheet => sheet.name && requested.has(charashToken(sheet.source.url))));
+  }
+  const imported = new Set(sheets.map(sheet => charashToken(sheet.source.url)).filter(Boolean));
+  return { sheets, characters: list.total, failed: Math.max(0, list.total - imported.size) };
+}
+
+export async function watchBulkImport(site, choice, profile, signal) {
+  signal.throwIfAborted();
+  const { browser, puppeteer } = await openImportSession(choice, profile);
+  let closing;
+  const close = () => closing ??= browser.close();
+  const abort = () => { void close().catch(() => {}); };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    signal.throwIfAborted();
+    const page = (await browser.pages())[0] ?? await browser.newPage();
+    const loginTimeout = 5 * 60_000;
+    const login = site === 'iachara'
+      ? page.waitForResponse(iacharaSignedIn, { timeout: loginTimeout })
+      : waitForPage(page, puppeteer, () => location.origin === 'https://charash.jp' && location.pathname === '/'
+        && !!document.querySelector('.cs-gear button[aria-label="設定メニュー"]'), loginTimeout);
+    await Promise.all([login, page.goto(importPages[site], navigation)]);
+    const result = site === 'iachara' ? await loadIacharaList(page) : await loadCharashList(page, puppeteer);
+    signal.throwIfAborted();
+    return { result, close };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
 }
