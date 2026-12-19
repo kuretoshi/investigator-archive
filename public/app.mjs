@@ -1,4 +1,4 @@
-import { abilities, backupFormat, blank, categories, ccfolia, cocFigures, cocScoreLabels, imageUrl, normalize, number, pointTotal, rollCocBase, sources, statusFor, webUrl } from './model.mjs';
+import { abilities, backupFormat, blank, categories, ccfolia, cocFigures, cocScoreLabels, defaultPaletteTemplate, imageUrl, normalize, number, pointTotal, rollCocBase, sources, statusFor, webUrl } from './model.mjs';
 import { cellCoords, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, ruleKey, ruleName, ruleOptions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiId, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
 import { charashFileLimit, charashToken, toShinobi } from './game-formats.mjs';
 import { toExtraWarehouse } from './extra-formats.mjs';
@@ -637,7 +637,50 @@ function showExport() {
 
 function renderPiece() {
   const textarea = document.querySelector('#piece-json');
-  if (textarea) textarea.value = JSON.stringify(ccfolia(normalize(sheet), includeMemo), null, 2);
+  if (textarea) textarea.value = JSON.stringify(currentPiece(), null, 2);
+}
+
+let paletteTemplates = {};
+const paletteDrafts = new Map();
+
+function currentPiece() {
+  return ccfolia(normalize(sheet), includeMemo, paletteTemplates[ruleKey(sheet)]);
+}
+
+async function showPaletteSettings() {
+  paletteTemplates = await request('settings/palettes');
+  paletteDrafts.clear();
+  showDialog('チャットパレット設定', `
+    <label class="field"><span>ゲームシステム</span><select id="palette-rule">${options(ruleOptions, sheet ? ruleKey(sheet) : '6')}</select></label>
+    <label class="field"><span>テンプレート</span><textarea id="palette-layout" rows="7" maxlength="30000" spellcheck="false"></textarea></label>
+    <p id="palette-tags" class="help"></p>
+    <label class="field"><span>自動判定行の書式</span><input id="palette-line" maxlength="500" spellcheck="false"></label>
+    <p class="help"><code>{{判定式}}</code> と <code>{{項目名}}</code> が各能力値や技能の行に入ります。</p>
+    <label class="field"><span id="palette-preview-label">プレビュー</span><textarea id="palette-preview" rows="6" readonly></textarea></label>
+    <div id="dialog-result" class="result" aria-live="polite"></div>`,
+  button('palette-reset', '初期値を読み込む', 'quiet') + button('palette-save', 'このシステムの設定を保存', 'primary'));
+  loadPaletteDraft();
+}
+
+function renderPalettePreview() {
+  const rule = content.querySelector('#palette-rule').value;
+  const template = { layout: content.querySelector('#palette-layout').value, line: content.querySelector('#palette-line').value };
+  paletteDrafts.set(rule, template);
+  const sample = sheet && ruleKey(sheet) === rule ? sheet : sheets.find(item => ruleKey(item) === rule);
+  content.querySelector('#palette-preview-label').textContent = sample ? `プレビュー · ${sample.name}` : 'プレビュー';
+  content.querySelector('#palette-preview').value = ccfolia(normalize(sample ?? blank(rule)), false, template).data.commands;
+  return template;
+}
+
+function loadPaletteDraft(reset = false) {
+  const rule = content.querySelector('#palette-rule').value;
+  const defaults = defaultPaletteTemplate(rule);
+  const next = reset ? defaults : paletteDrafts.get(rule) ?? paletteTemplates[rule] ?? defaults;
+  content.querySelector('#palette-layout').value = next.layout;
+  content.querySelector('#palette-line').value = next.line;
+  content.querySelector('#palette-tags').textContent = [...defaults.layout.split('\n'), '{{キャラクター名}}', '{{ゲームシステム}}'].join('　');
+  setResult('');
+  renderPalettePreview();
 }
 
 async function save() {
@@ -751,6 +794,14 @@ async function saveCharashFile() {
 async function perform(target) {
   const { action, id, table: kind, index, tab: section, site } = target.dataset;
   switch (action) {
+    case 'palette-settings': await showPaletteSettings(); break;
+    case 'palette-reset': loadPaletteDraft(true); break;
+    case 'palette-save': {
+      const rule = content.querySelector('#palette-rule').value;
+      paletteTemplates = await request('settings/palettes/' + rule, 'PUT', renderPalettePreview());
+      setResult('このゲームシステムのテンプレートを保存しました。');
+      break;
+    }
     case 'new':
       if (!discard()) return;
       showDialog('キャラクターを新規作成', `<label class="field"><span>ゲームシステム</span><select id="new-edition">${options(ruleOptions, '6')}</select></label>`, button('create-draft', 'シートを作成', 'primary'));
@@ -901,7 +952,7 @@ async function perform(target) {
     case 'charash-file': await saveCharashFile(); break;
     case 'shinobi-file': download(sheet.name + '.shinobigami.json', toShinobi(normalize(sheet), includeMemo, includeSecrets)); break;
     case 'extra-warehouse-file': download(sheet.name + '.' + sheet.system + '.json', toExtraWarehouse(normalize(sheet), includeMemo)); break;
-    case 'piece-file': download(sheet.name + '.ccfolia.json', ccfolia(normalize(sheet), includeMemo)); break;
+    case 'piece-file': download(sheet.name + '.ccfolia.json', currentPiece()); break;
     case 'piece-copy': {
       const field = document.querySelector('#piece-json');
       try { await navigator.clipboard.writeText(field.value); setResult('駒データをクリップボードにコピーしました。'); }
@@ -925,6 +976,8 @@ document.addEventListener('click', async event => {
 document.addEventListener('input', event => {
   const target = event.target;
   if (target === search || target === filter || target === stateFilter) { renderLibrary(); return; }
+  if (target.id === 'palette-rule') { loadPaletteDraft(); return; }
+  if (target.id === 'palette-layout' || target.id === 'palette-line') { renderPalettePreview(); setResult(''); return; }
   if (target.id === 'include-memo') { includeMemo = target.checked; renderPiece(); return; }
   if (target.id === 'include-secrets') { includeSecrets = target.checked; return; }
   if (target.id === 'charash-update') {
@@ -1013,3 +1066,5 @@ try {
   loadError = error.message;
   selectSheet(null);
 }
+try { paletteTemplates = await request('settings/palettes'); }
+catch (error) { notify(error.message, true); }

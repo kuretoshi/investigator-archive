@@ -3,11 +3,11 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { zipSync } from 'fflate';
-import { backupFormat, normalize } from './public/model.mjs';
+import { backupFormat, defaultPaletteTemplate, normalize } from './public/model.mjs';
 import { parseImport } from './public/formats.mjs';
 import { createBridge, importPages, importUrl, sourceAddress, templates, watchBulkImport } from './bridge.mjs';
 import { charashFileLimit, charashToken, toCharash } from './public/game-formats.mjs';
-import { ruleKey } from './public/game-rules.mjs';
+import { ruleKey, ruleOptions } from './public/game-rules.mjs';
 import { identifyBrowser, selectImportBrowser } from './link-browser.mjs';
 import { importCharashZip } from './archive-import.mjs';
 import { fromCharashText, isCharashText } from './charash-text.mjs';
@@ -123,6 +123,7 @@ function newExternalSheets(incoming, saved, site) {
 export function createArchive(dataDirectory, { getDefaultBrowser, openExternal } = {}) {
   const file = join(dataDirectory, 'characters.json');
   const previous = join(dataDirectory, 'characters.previous.json');
+  const paletteFile = join(dataDirectory, 'palette-templates.json');
   const bridges = new Map();
   let mutations = Promise.resolve();
   let exporting = false;
@@ -183,6 +184,36 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
     throw new RequestError(500, '保存ファイルを読み込めません。data フォルダの characters.json と characters.previous.json を確認してください。');
   }
 
+  async function readPalettes() {
+    try {
+      const templates = JSON.parse(await readFile(paletteFile, 'utf8'));
+      if (templates && typeof templates === 'object' && !Array.isArray(templates)) return templates;
+    } catch (error) {
+      if (error.code === 'ENOENT') return {};
+    }
+    throw new RequestError(500, 'チャットパレット設定ファイルを読み込めませんでした。');
+  }
+
+  function savePalette(rule, { layout, line }) {
+    if (!Object.hasOwn(ruleOptions, rule) || typeof layout !== 'string' || typeof line !== 'string'
+      || layout.length > 30_000 || line.length > 500 || /[\r\n]/u.test(line)) {
+      throw new RequestError(422, 'テンプレートは3万文字まで、自動判定行の書式は1行・500文字まで入力できます。');
+    }
+    const next = mutations.then(async () => {
+      const templates = await readPalettes();
+      const defaults = defaultPaletteTemplate(rule);
+      if (layout === defaults.layout && line === defaults.line) delete templates[rule];
+      else templates[rule] = { layout, line };
+      await mkdir(dataDirectory, { recursive: true });
+      const staging = paletteFile + '.tmp';
+      await writeFile(staging, JSON.stringify(templates, null, 2), 'utf8');
+      await rename(staging, paletteFile);
+      return templates;
+    });
+    mutations = next.catch(() => {});
+    return next;
+  }
+
   function changeLibrary(transform) {
     const next = mutations.then(async () => {
       const existing = await readLibrary();
@@ -211,9 +242,12 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
       }
       if (request.initiatorOrigin !== origin) throw new RequestError(403, 'アプリから操作してください。');
       if (path === '/api/library' && method === 'GET') return json(await readLibrary());
+      if (path === '/api/settings/palettes' && method === 'GET') return json(await readPalettes());
       if (!['POST', 'PUT', 'DELETE'].includes(method)) throw new RequestError(404, 'ページが見つかりません。');
       if (request.headers.get('x-trpg-app') !== 'local') throw new RequestError(403, 'アプリから操作してください。');
       const body = await requestBody(request);
+      const palette = /^\/api\/settings\/palettes\/(\w+)$/.exec(path);
+      if (palette && method === 'PUT') return json(await savePalette(palette[1], body));
       if (path === '/api/sheets' && method === 'POST') {
         return json(await changeLibrary(sheets => {
           const value = createRecord(body);

@@ -9,6 +9,7 @@ import puppeteer from 'puppeteer-core';
 import { createArchive, origin } from '../archive-api.mjs';
 import { convertIacharaList } from '../bridge.mjs';
 import { identifyBrowser, selectImportBrowser } from '../link-browser.mjs';
+import { defaultPaletteTemplate } from '../public/model.mjs';
 
 test('デスクトップ版は既存ライブラリーを開き、アプリからの保存だけを受け付ける', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'trpg-archive-test-'));
@@ -58,6 +59,23 @@ test('いあきゃらのキャラ一覧から6版・7版を変換し、重複と
   ]);
   assert.deepEqual(convertIacharaList([]), { sheets: [], failed: 0 });
   assert.throws(() => convertIacharaList({ error: 'unauthenticated' }), /ログイン状態/);
+});
+
+test('チャットパレット設定をゲームシステム別に保存し、初期値へ戻せる', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'trpg-archive-palettes-'));
+  const archive = createArchive(dir);
+  t.after(async () => { await archive.close(); await rm(dir, { recursive: true, force: true }); });
+  const call = (app, rule = '', body) => app.handle(Object.assign(new Request(origin + '/api/settings/palettes' + rule, {
+    method: body ? 'PUT' : 'GET', headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' }, body: body && JSON.stringify(body),
+  }), { initiatorOrigin: origin }));
+  const six = { layout: '6版\n{{技能判定}}', line: '{{判定式}} {{項目名}}' };
+  const seven = { layout: '7版\n{{能力値判定}}', line: '{{判定式}} 《{{項目名}}》' };
+  for (const response of await Promise.all([call(archive, '/6', six), call(archive, '/7', seven)])) assert.equal(response.status, 200);
+  const reopened = createArchive(dir);
+  t.after(() => reopened.close());
+  assert.deepEqual(await (await call(reopened)).json(), { 6: six, 7: seven });
+  const reset = await call(reopened, '/6', defaultPaletteTemplate('6'));
+  assert.deepEqual(await reset.json(), { 7: seven });
 });
 
 test('いあきゃら一括取り込みは確認後に新規シートだけを保存する', async t => {

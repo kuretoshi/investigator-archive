@@ -31,6 +31,16 @@ test('駒JSONは版ごとの判定と現在値を含み、秘匿メモを含め�
   }
 });
 
+test('チャットパレットのテンプレートは生成行を組み替え、駒のほかのデータを維持する', () => {
+  const sheet = { ...sample(6), palette: '1D100 追加ロール' };
+  const standard = ccfolia(sheet, true).data;
+  const customised = ccfolia(sheet, true, {
+    layout: '【{{キャラクター名}}】\n{{技能判定}}\n{{追加パレット}}', line: '{{判定式}} 《{{項目名}}》',
+  }).data;
+  assert.equal(customised.commands, '【テスト探索者】\nCCB<=71 《目星》\nCCB<=34 《古文書》\n1D100 追加ロール');
+  assert.deepEqual({ ...customised, commands: standard.commands }, standard);
+});
+
 test('キャラクター保管所の両版で能力値の並びと追加技能を維持する', () => {
   for (const edition of [6, 7]) {
     const sheet = sample(edition);

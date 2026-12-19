@@ -1,4 +1,4 @@
-import { cellId, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, gameNames, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
+import { cellId, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, gameNames, ruleName, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
 
 export const abilities = ['STR', 'CON', 'POW', 'DEX', 'APP', 'SIZ', 'INT', 'EDU'];
 export const statusNames = ['HP', 'MP', 'SAN', '幸運'];
@@ -307,40 +307,73 @@ export function sharedMemo(sheet, include) {
   return include ? [sheet.background, sheet.memo].filter(Boolean).join('\n\n') : '';
 }
 
-export function ccfolia(sheet, includeMemo = false) {
-  if (sheet.system === 'emoklore') return emoPiece(sheet, includeMemo);
-  if (sheet.system === 'shinobigami') return shinobiPiece(sheet, includeMemo);
-  if (sheet.system === 'insane') return insanePiece(sheet, includeMemo);
-  if (sheet.system === 'dx3') return dx3Piece(sheet, includeMemo);
+const paletteSections = {
+  6: ['基本判定', '能力値判定', '技能判定', 'ダメージ'],
+  7: ['基本判定', '能力値判定', '技能判定', 'ダメージ'],
+  emoklore: ['基本判定', '技能判定', 'ダメージ'],
+  shinobigami: ['基本判定', '技能判定'], insane: ['基本判定', '技能判定'],
+  dx3: ['基本判定', '能力値判定', '技能判定', 'コンボ'], gaiacare: [], '10_st': [],
+};
+
+export function defaultPaletteTemplate(rule) {
+  const sections = [...(paletteSections[rule] ?? []), '追加パレット'];
+  return { layout: sections.map(section => `{{${section}}}`).join('\n'), line: '{{判定式}} {{項目名}}' };
+}
+
+function fillPalette(template, values) {
+  return template.replace(/\{\{([^{}\r\n]+)\}\}/gu, (match, key) => Object.hasOwn(values, key) ? values[key] : match);
+}
+
+function paletteLine(format, expression, label) {
+  return format ? fillPalette(format, { 判定式: expression, 項目名: label }) : `${expression} ${label}`;
+}
+
+function paletteCommands(sheet, groups, template, deduplicate = true) {
+  if (!template) {
+    const commands = [...Object.values(groups).flat(), ...(deduplicate ? sheet.palette.split(/\r?\n/u) : [sheet.palette])].filter(Boolean);
+    return (deduplicate ? [...new Set(commands)] : commands).join('\n');
+  }
+  const values = { ...Object.fromEntries([...new Set(Object.values(paletteSections).flat())].map(key => [key, (groups[key] ?? []).filter(Boolean).join('\n')])),
+    追加パレット: sheet.palette, キャラクター名: plainLabel(sheet.name), ゲームシステム: ruleName(sheet) };
+  return template.layout.split(/\r?\n/u).flatMap(line => {
+    const rendered = fillPalette(line, values);
+    return !rendered && line ? [] : [rendered];
+  }).join('\n');
+}
+
+export function ccfolia(sheet, includeMemo = false, template = null) {
+  if (sheet.system === 'emoklore') return emoPiece(sheet, includeMemo, template);
+  if (sheet.system === 'shinobigami') return shinobiPiece(sheet, includeMemo, template);
+  if (sheet.system === 'insane') return insanePiece(sheet, includeMemo, template);
+  if (sheet.system === 'dx3') return dx3Piece(sheet, includeMemo, template);
   if (sheet.system === 'gaiacare' || sheet.system === '10_st') {
     const definitions = extraGames[sheet.system].abilities;
     const params = Object.entries(definitions).flatMap(([key, label]) => sheet.abilities[key] == null ? [] : [{ label, value: String(sheet.abilities[key]) }]);
-    return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: 0, status: gameStatus(sheet, {}), params, commands: [] });
+    return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: 0, status: gameStatus(sheet, {}), params, groups: {}, template });
   }
   const command = sheet.edition === 7 ? 'CC' : 'CCB';
-  const roll = (value, name) => value == null ? '' : `${command}<=${value} ${name.replace(/[\r\n]/g, ' ')}`;
+  const roll = (value, name) => value == null ? '' : paletteLine(template?.line, `${command}<=${value}`, name.replace(/[\r\n]/g, ' '));
   const status = statusNames.flatMap(label => {
     const { value, max } = sheet.status[label];
     return value == null && max == null ? [] : [{ label, value: value ?? max, max: max ?? value }];
   });
   const params = abilities.flatMap(label => sheet.abilities[label] == null ? [] : [{ label, value: String(sheet.abilities[label]) }]);
   if (sheet.damageBonus || sheet.weapons.some(row => /\bDB\b/i.test(row.damage))) params.push({ label: 'DB', value: sheet.damageBonus || '0' });
-  const commands = [
-    status.some(row => row.label === 'SAN') ? `${command}<={SAN} 正気度ロール` : '',
-    status.some(row => row.label === '幸運') ? `${command}<={幸運} 幸運` : '',
-    roll(sheet.idea, 'アイデア'), roll(sheet.knowledge, '知識'),
-    ...abilities.map(key => roll(sheet.abilities[key] == null ? null : sheet.abilities[key] * (sheet.edition === 6 ? 5 : 1), sheet.edition === 6 ? `${key}×5` : key)),
-    ...sheet.skills.map(skill => roll(skill.value, skill.name)),
-    ...sheet.weapons.flatMap(weapon => weapon.damage ? [`${weapon.damage.replace(/\bDB\b/gi, '{DB}')} ${weapon.name}`] : []),
-    sheet.palette,
-  ].filter(Boolean).join('\n');
+  const groups = {
+    基本判定: [status.some(row => row.label === 'SAN') ? roll('{SAN}', '正気度ロール') : '',
+      status.some(row => row.label === '幸運') ? roll('{幸運}', '幸運') : '', roll(sheet.idea, 'アイデア'), roll(sheet.knowledge, '知識')],
+    能力値判定: abilities.map(key => roll(sheet.abilities[key] == null ? null : sheet.abilities[key] * (sheet.edition === 6 ? 5 : 1), sheet.edition === 6 ? `${key}×5` : key)),
+    技能判定: sheet.skills.map(skill => roll(skill.value, skill.name)),
+    ダメージ: sheet.weapons.flatMap(weapon => weapon.damage ? [paletteLine(template?.line, weapon.damage.replace(/\bDB\b/gi, '{DB}'), weapon.name)] : []),
+  };
+  const commands = paletteCommands(sheet, groups, template, false);
   return { kind: 'character', data: { name: sheet.name || '無名の探索者', memo: sharedMemo(sheet, includeMemo),
     initiative: sheet.abilities.DEX ?? 0, externalUrl: sheet.source.url, status, params, commands } };
 }
 
-function piece(sheet, { memo, initiative, status, params, commands }) {
+function piece(sheet, { memo, initiative, status, params, groups, template }) {
   return { kind: 'character', data: { name: sheet.name || '名称未設定', memo, initiative, externalUrl: sheet.source.url,
-    status, params, commands: [...new Set([...commands, ...sheet.palette.split(/\r?\n/u)].filter(Boolean))].join('\n') } };
+    status, params, commands: paletteCommands(sheet, groups, template) } };
 }
 
 function gameStatus(sheet, defaults) {
@@ -351,32 +384,33 @@ function gameStatus(sheet, defaults) {
   });
 }
 
-function emoPiece(sheet, includeMemo) {
+function emoPiece(sheet, includeMemo, template) {
   const params = Object.entries(emoAbilities).flatMap(([key, label]) => sheet.abilities[key] == null ? [] : [{ label, value: String(sheet.abilities[key]) }]);
   params.push({ label: '強度', value: '1' });
-  const commands = ['{共鳴}DM<={強度} 共鳴判定', '{共鳴}DM<={強度}E1 共鳴判定（ダイス＋1）'];
+  const skills = [];
   for (const row of sheet.skills) {
     const target = emoTarget(row, sheet.abilities);
     if (!row.level || target == null) continue;
-    commands.push(`${row.level}DM<=${target} ${row.name}${row.specialty ? '：' + row.specialty : ''}`.replace(/[\r\n]/g, ' '));
+    skills.push(paletteLine(template?.line, `${row.level}DM<=${target}`, `${row.name}${row.specialty ? '：' + row.specialty : ''}`.replace(/[\r\n]/g, ' ')));
   }
-  for (const row of sheet.weapons) if (row.damage) commands.push(`${row.damage} ${row.name} ダメージ`.replace(/[\r\n]/g, ' '));
+  const groups = { 基本判定: ['{共鳴}DM<={強度} 共鳴判定', '{共鳴}DM<={強度}E1 共鳴判定（ダイス＋1）'], 技能判定: skills,
+    ダメージ: sheet.weapons.filter(row => row.damage).map(row => paletteLine(template?.line, row.damage.replace(/[\r\n]/g, ' '), `${row.name} ダメージ`.replace(/[\r\n]/g, ' '))) };
   const emotion = sheet.emoklore.emotions;
   const memo = includeMemo ? [sharedMemo(sheet, true), emotion.surface && '表の感情：' + emotion.surface, emotion.roots && 'ルーツ：' + emotion.roots].filter(Boolean).join('\n') : '';
   const speed = sheet.skills.find(row => row.id === 'speed')?.level ?? 0;
   return piece(sheet, { memo, initiative: (sheet.abilities.body ?? 0) + speed,
-    status: gameStatus(sheet, { ...emoVitals(sheet.abilities), 共鳴: 1 }), params, commands });
+    status: gameStatus(sheet, { ...emoVitals(sheet.abilities), 共鳴: 1 }), params, groups, template });
 }
 
-function shinobiPiece(sheet, includeMemo) {
+function shinobiPiece(sheet, includeMemo, template) {
   const data = sheet.shinobigami;
   // A secret trained skill can reveal itself through substitute target numbers.
   const visible = { ...data, learned: data.learned.filter(skill => !skill.hidden) };
-  const commands = ['SG>=5 行為判定', 'ET 感情表', 'FT ファンブル表', 'WT 変調表'];
+  const skills = [];
   for (const [row, names] of shinobiMatrix.entries()) {
     for (const [column, name] of names.entries()) {
       const target = shinobiTarget(visible, row, column);
-      if (target != null) commands.push(`SG>=${target} 《${name}》`);
+      if (target != null) skills.push(paletteLine(template?.line, `SG>=${target}`, `《${name}》`));
     }
   }
   const status = [...gameStatus(sheet, {
@@ -387,47 +421,48 @@ function shinobiPiece(sheet, includeMemo) {
   vitality.max = sheet.status.生命力.max ?? shinobiCategories.length;
   status.find(row => row.label === 'プロット').max = sheet.status.プロット.max ?? 7;
   const memo = includeMemo ? [data.subclan || data.clan, data.rank, data.mission, sharedMemo(sheet, true)].filter(Boolean).join('\n') : '';
-  return piece(sheet, { memo, initiative: sheet.status.プロット.value ?? 0, status, params: [], commands });
+  return piece(sheet, { memo, initiative: sheet.status.プロット.value ?? 0, status, params: [], template,
+    groups: { 基本判定: ['SG>=5 行為判定', 'ET 感情表', 'FT ファンブル表', 'WT 変調表'], 技能判定: skills } });
 }
 
 function plainLabel(value) {
   return value.replace(/[\r\n{}]/g, ' ').trim();
 }
 
-function insanePiece(sheet, includeMemo) {
+function insanePiece(sheet, includeMemo, template) {
   const data = sheet.insane;
-  const commands = ['2D6>=5 行為判定'];
+  const skills = [];
   for (const talent of data.talents) {
     const target = number(talent.target) ?? 5;
     if (talent.hidden !== '1' && Number.isInteger(target) && target >= 2) {
-      commands.push(`2D6>=${target} 《${plainLabel(talent.name)}》`);
+      skills.push(paletteLine(template?.line, `2D6>=${target}`, `《${plainLabel(talent.name)}》`));
     }
   }
   return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: sheet.status.プロット.value ?? 0,
-    status: gameStatus(sheet, {}), params: [], commands });
+    status: gameStatus(sheet, {}), params: [], groups: { 基本判定: ['2D6>=5 行為判定'], 技能判定: skills }, template });
 }
 
-function dx3Piece(sheet, includeMemo) {
+function dx3Piece(sheet, includeMemo, template) {
   const definitions = extraGames.dx3.abilities;
   const params = Object.entries(definitions).flatMap(([key, label]) => sheet.abilities[key] == null
     ? [] : [{ label, value: String(sheet.abilities[key]) }]);
   params.push({ label: '侵蝕D', value: '0' }, { label: 'C値', value: '10' });
   const roll = (base, value, label, crit = '{C値}') => {
     const modifier = number(value) ?? 0;
-    return `(${base}+{侵蝕D})DX${modifier > 0 ? '+' : ''}${modifier || ''}@${crit} ${plainLabel(label)}`;
+    return paletteLine(template?.line, `(${base}+{侵蝕D})DX${modifier > 0 ? '+' : ''}${modifier || ''}@${crit}`, plainLabel(label));
   };
-  const commands = ['1D10 登場侵蝕', ...params.slice(0, -2).map(({ label }) => roll(`{${label}}`, 0, label + '判定'))];
+  const groups = { 基本判定: ['1D10 登場侵蝕'], 能力値判定: params.slice(0, -2).map(({ label }) => roll(`{${label}}`, 0, label + '判定')), 技能判定: [], コンボ: [] };
   for (const talent of sheet.dx3.talents) {
     const key = Object.keys(definitions).find(key => key === talent.ability || definitions[key] === talent.ability);
-    if (key && sheet.abilities[key] != null) commands.push(roll(`{${definitions[key]}}`, talent.value, `《${talent.name}》`));
+    if (key && sheet.abilities[key] != null) groups.技能判定.push(roll(`{${definitions[key]}}`, talent.value, `《${talent.name}》`));
   }
   for (const combo of sheet.dx3.combos) {
     const dice = number(combo.dice);
     const crit = number(combo.critical);
-    if (Number.isInteger(dice) && dice > 0) commands.push(roll(dice, combo.value, combo.name, Number.isInteger(crit) && crit >= 2 && crit <= 10 ? crit : '{C値}'));
+    if (Number.isInteger(dice) && dice > 0) groups.コンボ.push(roll(dice, combo.value, combo.name, Number.isInteger(crit) && crit >= 2 && crit <= 10 ? crit : '{C値}'));
   }
   return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: number(sheet.dx3.initiative) ?? 0,
-    status: gameStatus(sheet, {}), params, commands });
+    status: gameStatus(sheet, {}), params, groups, template });
 }
 
 export const backupFormat = 'investigator-archive';
