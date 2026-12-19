@@ -8,7 +8,7 @@ import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
 import { createArchive, origin } from '../archive-api.mjs';
 import { convertIacharaList } from '../bridge.mjs';
-import { identifyBrowser } from '../link-browser.mjs';
+import { identifyBrowser, selectImportBrowser } from '../link-browser.mjs';
 
 test('デスクトップ版は既存ライブラリーを開き、アプリからの保存だけを受け付ける', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'trpg-archive-test-'));
@@ -74,9 +74,13 @@ test('いあきゃら一括取り込みは確認後に新規シートだけを�
   let address = 'about:blank';
   let accountId = 'GUEST';
   let listReads = 0;
+  let closes = 0;
+  let importPageClosed = false;
+  let otherPage;
   const page = {
     url: () => address,
-    isClosed: () => false,
+    isClosed: () => importPageClosed,
+    close: async () => { importPageClosed = true; },
     goto: async url => { address = url; },
     bringToFront: async () => {},
     reload: async () => {},
@@ -98,10 +102,14 @@ test('いあきゃら一括取り込みは確認後に新規シートだけを�
     ].find(filter),
   };
   const browser = Object.assign(new EventEmitter(), {
-    pages: () => [page],
-    close: async () => { browser.emit('close'); },
+    pages: () => otherPage ? [page, otherPage] : [page],
+    close: async () => { closes++; browser.emit('close'); },
   });
-  t.mock.method(chromium, 'launchPersistentContext', async () => browser);
+  t.mock.method(chromium, 'launchPersistentContext', async () => {
+    address = 'about:blank';
+    importPageClosed = false;
+    return browser;
+  });
   const call = (path, body) => archive.handle(Object.assign(new Request(origin + '/api/' + path, {
     method: body ? 'POST' : 'GET',
     headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' },
@@ -112,16 +120,32 @@ test('いあきゃら一括取り込みは確認後に新規シートだけを�
   assert.equal((await call('import/iachara/open', {})).status, 200);
   assert.equal((await call('import/iachara/preview', {})).status, 422);
   assert.equal(listReads, 0);
+  assert.equal(closes, 1);
   accountId = 'test-account';
   const preview = await call('import/iachara/preview', {});
   assert.deepEqual(await preview.json(), { sheets: [{ name: '新規の探索者', edition: 7, skills: 0 }], skipped: 1, failed: 0 });
   assert.equal((await (await call('library')).json()).sheets.length, 1);
+  assert.equal(closes, 1);
   const result = await call('import/iachara/save', {});
   assert.equal(result.status, 201);
+  assert.equal(closes, 2);
   assert.equal((await result.json())[0].name, '新規の探索者');
   assert.equal((await call('import/iachara/save', {})).status, 400);
   const { sheets } = await (await call('library')).json();
   assert.deepEqual(sheets.map(sheet => sheet.name), ['ローカルで編集済み', '新規の探索者']);
+  otherPage = { url: () => 'https://example.org/', isClosed: () => false };
+  assert.deepEqual(await (await call('import/iachara/preview', {})).json(), { sheets: [], skipped: 2, failed: 0 });
+  assert.equal(importPageClosed, true);
+  assert.equal(closes, 2);
+});
+
+test('ログイン用ブラウザーは許可した選択肢から解決する', async () => {
+  const path = process.platform === 'win32' ? 'D:\\Browsers\\Chrome\\chrome.exe' : '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const preferred = { id: 'chrome', name: 'Chrome', path };
+  assert.deepEqual(await selectImportBrowser('auto', preferred), { id: 'chrome', name: 'Google Chrome', path });
+  assert.deepEqual(await selectImportBrowser('chrome', preferred), { id: 'chrome', name: 'Google Chrome', path });
+  assert.equal(await selectImportBrowser('default', preferred), preferred);
+  await assert.rejects(selectImportBrowser(path, preferred), /一覧から/);
 });
 
 test('既定ブラウザーでサイトを開き、自動連携に未対応なら手動操作を案内する', async () => {

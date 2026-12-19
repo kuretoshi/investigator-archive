@@ -65,6 +65,19 @@ export function cocMove({ STR, DEX, SIZ }) {
   return 8;
 }
 
+export function rollCocBase(edition, random = Math.random) {
+  const d6 = () => Math.floor(random() * 6) + 1;
+  const twoDice = () => d6() + d6();
+  const threeDice = () => twoDice() + d6();
+  const seven = edition === 7;
+  const rolled = Object.fromEntries(abilities.map(key => {
+    if (key === 'SIZ' || key === 'INT' || seven && key === 'EDU') return [key, (twoDice() + 6) * (seven ? 5 : 1)];
+    return [key, seven ? threeDice() * 5 : threeDice() + (key === 'EDU' ? 3 : 0)];
+  }));
+  if (seven) rolled.luck = threeDice() * 5;
+  return rolled;
+}
+
 export function cocDerived({ CON, SIZ, POW, INT, EDU }, edition) {
   const six = edition === 6;
   return {

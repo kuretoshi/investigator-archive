@@ -1,4 +1,4 @@
-import { abilities, backupFormat, blank, categories, ccfolia, cocFigures, cocScoreLabels, imageUrl, normalize, number, pointTotal, sources, statusFor, webUrl } from './model.mjs';
+import { abilities, backupFormat, blank, categories, ccfolia, cocFigures, cocScoreLabels, imageUrl, normalize, number, pointTotal, rollCocBase, sources, statusFor, webUrl } from './model.mjs';
 import { cellCoords, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, ruleKey, ruleName, ruleOptions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiId, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
 import { charashFileLimit, charashToken, toCharash, toShinobi } from './game-formats.mjs';
 import { toExtraWarehouse } from './extra-formats.mjs';
@@ -169,7 +169,8 @@ function cocAbilityPanel() {
   ];
   const trackers = [['HP', 'HP'], ['MP', 'MP'], ['SAN', '正気度']];
   if (sheet.coc.remaining.luck != null) trackers.push(['luck', '幸運']);
-  return `<section class="panel"><h3>能力値</h3>
+  return `<section class="panel"><div class="panel-head"><h3>能力値</h3>
+    ${button('roll-abilities', 'ランダム', 'secondary', 'title="基本値をまとめて振る"')}</div>
     <div class="table-scroll"><table class="coc-scores" aria-label="能力値と補正"><thead><tr><th scope="col"></th>
       ${columns.map(([, label]) => `<th scope="col">${h(label)}</th>`).join('')}</tr></thead><tbody>
       ${rows.map(([label, cell]) => `<tr><th scope="row">${label}</th>${columns.map(([key]) => `<td>${cell(key)}</td>`).join('')}</tr>`).join('')}
@@ -438,6 +439,9 @@ function showImport() {
 }
 
 const bulkSiteNames = { iachara: 'いあきゃら', charash: 'キャラッシュ' };
+const importBrowsers = { auto: '自動選択（推奨）', chrome: 'Google Chrome', msedge: 'Microsoft Edge', firefox: 'Firefox', default: 'OSの既定のブラウザー' };
+const bulkBrowserChoice = () => ({ browser: content.querySelector('#bulk-import-browser').value });
+
 function showBulkImport(site) {
   const name = bulkSiteNames[site];
   const systems = site === 'charash' ? 'エモクロア、ガイアケア、クトゥルフ6版・7版、10_st（ロスト）のシートが対象です。' : '6版・7版の自分のシートが対象です。';
@@ -445,6 +449,7 @@ function showBulkImport(site) {
   showDialog(title, `
     <p>ログイン用ブラウザーで${name}にログインします。キャラ一覧が表示されたら、そのブラウザーを終了して「キャラ一覧を読み込む」を押してください。</p>
     <p class="help">${systems} 登録済みのシートはスキップします。</p>
+    <label class="field"><span>ログイン用ブラウザー</span><select id="bulk-import-browser">${options(importBrowsers, site === 'iachara' ? 'auto' : 'default')}</select></label>
     <div class="actions">${button('open-' + site + '-import', 'ログイン用ブラウザーを開く')}${button('preview-' + site + '-import', 'キャラ一覧を読み込む', 'primary')}</div>
     <div id="dialog-result" class="result" aria-live="polite"></div>`,
   button('import', '取り込みに戻る', 'quiet') + button('finish-' + site + '-import', 'ライブラリーに追加', 'primary', 'hidden'));
@@ -454,7 +459,7 @@ async function previewBulkImport(site) {
   const complete = content.querySelector(`[data-action="finish-${site}-import"]`);
   complete.hidden = true;
   setResult(bulkSiteNames[site] + 'のキャラ一覧を読み込んでいます…');
-  const { sheets: candidates, skipped, failed, characters } = await request(`import/${site}/preview`, 'POST', {});
+  const { sheets: candidates, skipped, failed, characters } = await request(`import/${site}/preview`, 'POST', bulkBrowserChoice());
   const summary = [`追加予定 ${candidates.length}件`, `登録済み ${skipped}件`];
   if (characters != null) summary.unshift(`キャラクター一覧 ${characters}人`);
   if (failed) summary.push(site === 'charash' ? `対象のシートを取得できなかったキャラクター ${failed}人` : `読み込めなかったシート ${failed}件`);
@@ -713,6 +718,18 @@ async function perform(target) {
       renderMain();
       main.querySelector('[aria-selected="true"]').focus();
       break;
+    case 'roll-abilities': {
+      if (Object.values(sheet.coc.base).some(value => value != null)
+        && !window.confirm('入力済みの基本値をまとめて振り直しますか？ 増加分・一時的な補正は保持されます。')) break;
+      const rolled = rollCocBase(sheet.edition);
+      Object.assign(sheet.coc.base, rolled);
+      for (const [key, value] of Object.entries(rolled)) main.querySelector(`[data-field="coc.base.${key}"]`).value = value;
+      dirty = true;
+      renderSaved();
+      updateGameFigures();
+      notify('基本値をまとめて振りました。');
+      break;
+    }
     case 'add-row': {
       const items = lookup(kind);
       items.push(kind === 'skills' ? (sheet.system === 'emoklore'
@@ -805,11 +822,13 @@ async function perform(target) {
       const importSite = action === 'open-charash-import' ? 'charash' : 'iachara';
       content.querySelector(`[data-action="finish-${importSite}-import"]`).hidden = true;
       setResult('連携ブラウザーを開いています…');
-      const { manual, login } = await request(`import/${importSite}/open`, 'POST', {});
+      const { manual, login, browser, browserName } = await request(`import/${importSite}/open`, 'POST', bulkBrowserChoice());
+      const selection = content.querySelector('#bulk-import-browser');
+      if (selection.value === 'auto' && Object.hasOwn(importBrowsers, browser)) selection.value = browser;
       setResult(manual
         ? '既定のブラウザーでサイトを開きました。このブラウザーでは自動で読み込めないため、サイトから書き出したファイルを取り込んでください。'
         : login
-          ? `キャラ一覧が表示されたら、ログイン用ブラウザーを終了（${quitBrowserShortcut}）し、このアプリで「キャラ一覧を読み込む」を押してください。`
+          ? `${browserName || 'ログイン用ブラウザー'}でキャラ一覧が表示されたら、そのブラウザーを終了（${quitBrowserShortcut}）し、このアプリで「キャラ一覧を読み込む」を押してください。`
           : '連携ブラウザーにキャラ一覧が表示されたら、読み込みを開始してください。');
       break;
     }

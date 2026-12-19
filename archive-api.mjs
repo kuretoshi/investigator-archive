@@ -8,7 +8,7 @@ import { parseImport } from './public/formats.mjs';
 import { createBridge, importPages, importUrl, sourceAddress, templates } from './bridge.mjs';
 import { charashFileLimit, charashToken, toCharash } from './public/game-formats.mjs';
 import { ruleKey } from './public/game-rules.mjs';
-import { identifyBrowser } from './link-browser.mjs';
+import { identifyBrowser, selectImportBrowser } from './link-browser.mjs';
 import { importCharashZip } from './archive-import.mjs';
 import { fromCharashText, isCharashText } from './charash-text.mjs';
 
@@ -128,6 +128,10 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
     return true;
   }
 
+  async function closeImportBrowser(bridge, site) {
+    await bridge.closeImport(site).catch(error => console.error(error.message));
+  }
+
   async function readLibrary() {
     try {
       const data = JSON.parse(await readFile(file, 'utf8'));
@@ -203,26 +207,34 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
         const siteName = site === 'iachara' ? 'いあきゃら' : 'キャラッシュ';
         if (action === 'save') {
           const batch = pendingImports.get(site);
-          if (!batch?.length) throw new RequestError(400, '追加するシートがありません。先にキャラ一覧を読み込んでください。');
+          if (!batch?.sheets.length) throw new RequestError(400, '追加するシートがありません。先にキャラ一覧を読み込んでください。');
           const added = await changeLibrary(sheets => {
-            const value = newExternalSheets(batch, sheets, site).map(item => createRecord(item));
+            const value = newExternalSheets(batch.sheets, sheets, site).map(item => createRecord(item));
             return { value, sheets: [...sheets, ...value] };
           });
-          if (pendingImports.get(site) === batch) pendingImports.delete(site);
+          if (pendingImports.get(site) === batch) {
+            pendingImports.delete(site);
+            await closeImportBrowser(batch.bridge, site);
+          }
           return json(added, 201);
         }
+        const previous = pendingImports.get(site);
         pendingImports.delete(site);
+        if (previous) await closeImportBrowser(previous.bridge, site);
+        let bridge;
         try {
-          const choice = await browserChoice();
+          const choice = await selectImportBrowser(body.browser ?? 'default', await browserChoice());
           if (action === 'open') {
             if (await openUnsupportedBrowser(choice, importPages[site])) return json({ manual: true });
-            return json(await bridgeFor(choice).openImportLogin(site));
+            const opened = await bridgeFor(choice).openImportLogin(site);
+            return json({ ...opened, browser: choice.id, browserName: choice.name });
           }
-          const bridge = bridgeFor(choice);
+          bridge = bridgeFor(choice);
           const result = await (site === 'iachara' ? bridge.readIacharaList() : bridge.readCharashList());
           const library = await readLibrary();
           const candidates = newExternalSheets(result.sheets, library.sheets, site);
-          pendingImports.set(site, candidates);
+          if (candidates.length) pendingImports.set(site, { sheets: candidates, bridge });
+          else await closeImportBrowser(bridge, site);
           return json({
             sheets: candidates.map(sheet => site === 'iachara'
               ? { name: sheet.name, edition: sheet.edition, skills: sheet.skills.length }
@@ -232,6 +244,7 @@ export function createArchive(dataDirectory, { getDefaultBrowser, openExternal }
             ...(site === 'charash' ? { characters: result.characters } : {}),
           });
         } catch (error) {
+          if (bridge) await closeImportBrowser(bridge, site);
           if (error instanceof RequestError) throw error;
           const context = action === 'open' ? 'ログイン用ブラウザーを開けませんでした。' : 'キャラ一覧を読み込めませんでした。';
           throw new RequestError(422, simplify(error, siteName + 'の' + context));

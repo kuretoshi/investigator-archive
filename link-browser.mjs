@@ -53,6 +53,8 @@ export function identifyBrowser({ name, path } = {}) {
 }
 
 const locations = {
+  chrome: ['Google Chrome', 'Google Chrome', 'Google/Chrome/Application/chrome.exe'],
+  msedge: ['Microsoft Edge', 'Microsoft Edge', 'Microsoft/Edge/Application/msedge.exe'],
   firefox: ['Firefox', 'firefox', 'Mozilla Firefox/firefox.exe'],
   floorp: ['Floorp', 'floorp', 'Ablaze Floorp/floorp.exe'],
   brave: ['Brave Browser', 'Brave Browser', 'BraveSoftware/Brave-Browser/Application/brave.exe'],
@@ -60,7 +62,7 @@ const locations = {
   chromium: ['Chromium', 'Chromium', 'Chromium/Application/chrome.exe'],
 };
 
-async function findExecutable(browser) {
+async function findExecutable(browser, required = true) {
   const [bundle, executable, windowsPath] = locations[browser];
   const paths = process.platform === 'darwin'
     ? ['/Applications', join(homedir(), 'Applications')].map(root => join(root, bundle + '.app', 'Contents', 'MacOS', executable))
@@ -72,7 +74,19 @@ async function findExecutable(browser) {
       return path;
     } catch { /* Check the next installation location. */ }
   }
-  throw new Error(`${linkBrowsers[browser]}が見つかりません。インストールするか、別の連携ブラウザーを選んでください。`);
+  if (required) throw new Error(`${linkBrowsers[browser]}が見つかりません。インストールするか、別の連携ブラウザーを選んでください。`);
+}
+
+const loginBrowsers = ['chrome', 'msedge', 'firefox'];
+
+export async function selectImportBrowser(selection, preferred) {
+  if (selection === 'default') return preferred;
+  if (selection !== 'auto' && !loginBrowsers.includes(selection)) throw new Error('一覧からログイン用ブラウザーを選んでください。');
+  for (const id of selection === 'auto' ? loginBrowsers : [selection]) {
+    const path = preferred?.id === id ? preferred.path : await findExecutable(id, selection !== 'auto');
+    if (path) return { id, name: linkBrowsers[id], path };
+  }
+  throw new Error('Chrome、Edge、Firefoxのいずれかをインストールするか、ログイン用ブラウザーを選び直してください。');
 }
 
 async function launchSingle(browser, options, profile, path) {
@@ -85,7 +99,7 @@ async function launchSingle(browser, options, profile, path) {
     });
     return { instance, firefox: true };
   }
-  const executable = path ? { executablePath: path } : Object.hasOwn(locations, browser)
+  const executable = path ? { executablePath: path } : !['chrome', 'msedge'].includes(browser)
     ? { executablePath: await findExecutable(browser) }
     : { channel: browser };
   const settings = { ...options, ...executable, args: ['--no-first-run', '--no-default-browser-check'] };

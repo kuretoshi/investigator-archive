@@ -603,6 +603,17 @@ export function createBridge(profile, browserChoice = 'auto') {
     await page.bringToFront();
     return page;
   }
+
+  async function closeImport(site) {
+    const page = importTabs.get(site);
+    importTabs.delete(site);
+    if (!context || !page || page.isClosed()) return;
+    const pages = await context.pages();
+    const otherPages = pages.some(tab => tab !== page && !tab.isClosed() && !['about:blank', 'about:newtab'].includes(tab.url()));
+    if (otherPages) await page.close();
+    else await context.close();
+  }
+
   async function openImportLogin(site) {
     if (typeof browserChoice === 'string') {
       await openImportTab(site);
@@ -641,7 +652,7 @@ export function createBridge(profile, browserChoice = 'auto') {
   }
   async function readIacharaList() {
     const page = await openImportTab('iachara');
-    const loginMessage = '連携ブラウザーでいあきゃらにログインし、マイページにキャラ一覧が表示されたら、もう一度読み込んでください。';
+    const loginMessage = '「ログイン用ブラウザーを開く」からいあきゃらにログインしてください。キャラ一覧が表示されたら、そのブラウザーを終了して読み込んでください。';
     if (!page || page.isClosed() || page.url().split(/[?#]/)[0].replace(/\/$/, '') !== templates.iachara()) {
       throw new Error(loginMessage);
     }
@@ -694,5 +705,5 @@ export function createBridge(profile, browserChoice = 'auto') {
     const imported = new Set(sheets.map(sheet => charashToken(sheet.source.url)).filter(Boolean));
     return { sheets, characters: list.total, failed: Math.max(0, list.total - imported.size) };
   }
-  return { open, apply, previewCharashExport, openImportLogin, readIacharaList, readCharashList, close: async () => { await context?.close(); } };
+  return { open, apply, previewCharashExport, openImportLogin, readIacharaList, readCharashList, closeImport, close: async () => { await context?.close(); } };
 }

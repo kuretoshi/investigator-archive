@@ -221,7 +221,10 @@ test('キャラッシュ一括取り込みは一覧を確認し、選択後に�
   const browser = Object.assign(new EventEmitter(), {
     pages: () => [page], close: async () => { browser.emit('close'); },
   });
-  t.mock.method(chromium, 'launchPersistentContext', async () => browser);
+  t.mock.method(chromium, 'launchPersistentContext', async () => {
+    address = 'about:blank';
+    return browser;
+  });
   const call = (path, body) => archive.handle(Object.assign(new Request(origin + '/api/' + path, {
     method: body ? 'POST' : 'GET', headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' },
     body: body && JSON.stringify(body),

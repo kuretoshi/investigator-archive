@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blank, ccfolia, cocFigures, normalize } from '../public/model.mjs';
+import { blank, ccfolia, cocFigures, normalize, rollCocBase } from '../public/model.mjs';
 import { fromCharaeno, fromHokanjo, fromIachara, parseImport, toCharaenoTransfer, toHokanjo, toIachara } from '../public/formats.mjs';
 import { sourceAddress } from '../bridge.mjs';
 
@@ -93,6 +93,16 @@ test('クラシック版は補正を反映して派生値を計算し、旧シ�
   assert.equal(sheet.move, null);
   assert.equal(sheet.build, null);
   assert.deepEqual(normalize(JSON.parse(JSON.stringify(sheet))), sheet);
+});
+
+test('能力値の一括ロールは版ごとのEDU・幸運とダイス式を使う', () => {
+  const six = rollCocBase(6, () => 0);
+  assert.deepEqual(six, { STR: 3, CON: 3, POW: 3, DEX: 3, APP: 3, SIZ: 8, INT: 8, EDU: 6 });
+  assert.equal(rollCocBase(6, () => 0.999).EDU, 21);
+  let dice = 0;
+  const seven = rollCocBase(7, () => ++dice <= 21 ? 0 : 0.999);
+  assert.deepEqual(seven, { STR: 15, CON: 15, POW: 15, DEX: 15, APP: 15, SIZ: 40, INT: 40, EDU: 40, luck: 90 });
+  assert.equal(dice, 24);
 });
 
 test('新版の能力値補正とMOV補正はいあきゃら形式で往復する', () => {
