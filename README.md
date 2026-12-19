@@ -39,6 +39,12 @@ npm run build:mac
 
 Windowsでの開発は `npm.cmd ci` と `npm.cmd start`、Macでは `npm ci` と `npm start` です。Windows用EXEの作成は `npm.cmd run build:win`、Mac用アプリの作成は `npm run build:mac` です。実行時のデータは、配布用ビルドと別の場所に保存されます。
 
+## クトゥルフ神話TRPGの能力値
+
+6版・7版とも「能力値」タブで基本値、増加分、一時的な補正を編集できます。HP、MP、正気度の基準値、アイデア、知識、ダメージボーナスなどは入力に合わせて更新されます。プレイ中のHP・MP・正気度は、その下の記録欄で変更できます。
+
+6版の幸運はPOWから計算します。7版は幸運の基本値を入力でき、ビルドとMOVを表示します。MOVはSTR・DEX・SIZから求めた値に補正欄の値を加えます。年齢などによる補正はこの欄に入力できます。
+
 ## 取り込み
 
 ブラウザー連携は、OSで設定した既定のブラウザーを使います。Chrome、Edge、Firefox、Floorp、Brave、Vivaldi、Chromiumは連携専用プロファイルで開きます。FirefoxとFloorpで自動連携するには最新版が必要です。Safariなど自動連携に対応していないブラウザーでもサイトを開けます。取り込みには、サイトのTXTやJSONなどのファイル出力を利用できます。

@@ -2,6 +2,8 @@ import { cellId, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVital
 
 export const abilities = ['STR', 'CON', 'POW', 'DEX', 'APP', 'SIZ', 'INT', 'EDU'];
 export const statusNames = ['HP', 'MP', 'SAN', '幸運'];
+export const cocScoreLabels = { ...Object.fromEntries(abilities.map(key => [key, key])), HP: 'HP', MP: 'MP', SAN: '正気度', idea: 'IDE', luck: '幸運', knowledge: '知識' };
+export const cocIacharaKeys = { ...Object.fromEntries(abilities.map(key => [key, key.toLowerCase()])), HP: 'hp', MP: 'mp', SAN: 'san', idea: 'ide', luck: 'luck', knowledge: 'know' };
 export const categories = ['戦闘', '探索', '行動', '交渉', '知識', 'その他'];
 export const sources = { local: 'ローカル作成', iachara: 'いあきゃら', hokanjo: 'キャラクター保管所', charaeno: 'Charaeno', charash: 'キャラッシュ', shinobi: 'キャラクターシート倉庫', insane: 'キャラクターシート倉庫', dx3: 'キャラクターシート倉庫', ytsheet: 'ゆとシートⅡ', ccfolia: 'ココフォリア' };
 export const list = value => Array.isArray(value) ? value : [];
@@ -37,6 +39,133 @@ export function statusFor(system) {
   if (system === 'emoklore') return ['HP', 'MP', '共鳴'];
   if (system === 'shinobigami') return ['生命力', '追加生命力', 'プロット'];
   return statusNames;
+}
+
+export function cocDamage({ STR, SIZ }, edition) {
+  if (STR == null || SIZ == null) return { damageBonus: '', build: null };
+  const sum = STR + SIZ;
+  if (edition === 6) {
+    if (sum < 13) return { damageBonus: '-1D6', build: null };
+    if (sum < 17) return { damageBonus: '-1D4', build: null };
+    if (sum < 25) return { damageBonus: '0', build: null };
+    if (sum < 33) return { damageBonus: '+1D4', build: null };
+    return { damageBonus: `+${1 + Math.max(0, Math.floor((sum - 41) / 16) + 1)}D6`, build: null };
+  }
+  const steps = [[65, '-2', -2], [85, '-1', -1], [125, '0', 0], [165, '+1D4', 1], [205, '+1D6', 2]];
+  const step = steps.find(([limit]) => sum < limit);
+  if (step) return { damageBonus: step[1], build: step[2] };
+  const extra = Math.floor((sum - 205) / 80);
+  return { damageBonus: `+${2 + extra}D6`, build: 3 + extra };
+}
+
+export function cocMove({ STR, DEX, SIZ }) {
+  if ([STR, DEX, SIZ].some(value => value == null)) return null;
+  if (STR > SIZ && DEX > SIZ) return 9;
+  if (STR < SIZ && DEX < SIZ) return 7;
+  return 8;
+}
+
+export function cocDerived({ CON, SIZ, POW, INT, EDU }, edition) {
+  const six = edition === 6;
+  return {
+    HP: CON == null || SIZ == null ? null : six ? Math.ceil((CON + SIZ) / 2) : Math.floor((CON + SIZ) / 10),
+    MP: POW == null ? null : six ? POW : Math.floor(POW / 5),
+    SAN: POW == null ? null : POW * (six ? 5 : 1),
+    idea: INT == null ? null : INT * (six ? 5 : 1),
+    luck: !six || POW == null ? null : POW * 5,
+    knowledge: EDU == null ? null : six ? Math.min(99, EDU * 5) : EDU,
+  };
+}
+
+function adjusted(value, growth, temporary) {
+  if (value == null && !growth && !temporary) return null;
+  return (value ?? 0) + (growth ?? 0) + (temporary ?? 0);
+}
+
+export function cocFigures(sheet) {
+  const { base: rolled, increase, temporary, remaining, fallback, moveBonus, damageOverride, sanMaximum } = sheet.coc;
+  const effective = Object.fromEntries(abilities.map(key => [key, adjusted(rolled[key], increase[key], temporary[key])]));
+  const derived = cocDerived(effective, sheet.edition);
+  if (sheet.edition === 7) derived.luck = rolled.luck;
+  for (const key of Object.keys(derived)) derived[key] ??= fallback[key];
+  const base = { ...rolled, ...derived };
+  const scores = { ...effective, ...Object.fromEntries(Object.keys(derived).map(key => [key, adjusted(base[key], increase[key], temporary[key])])) };
+  const damage = cocDamage(effective, sheet.edition);
+  const moveBase = sheet.edition === 7 ? cocMove(effective) : null;
+  const mythos = sheet.skills.find(skill => skillKey(skill.name) === 'クトゥルフ神話');
+  const sanLimit = sanMaximum ?? Math.max(0, 99 - (mythos?.value ?? 0));
+  const status = {
+    HP: { value: remaining.HP ?? scores.HP, max: scores.HP },
+    MP: { value: remaining.MP ?? scores.MP, max: scores.MP },
+    SAN: { value: remaining.SAN ?? scores.SAN, max: sanLimit },
+    幸運: { value: remaining.luck ?? scores.luck, max: scores.luck },
+  };
+  return { base, scores, effective, status, moveBase,
+    move: sheet.edition === 6 ? null : moveBase == null ? fallback.move ?? null : moveBase + (moveBonus ?? 0),
+    build: sheet.edition === 7 ? damage.build ?? fallback.build ?? null : null,
+    damageBonus: damageOverride || damage.damageBonus,
+    sanityThreshold: status.SAN.value == null ? null : Math.floor(status.SAN.value * 4 / 5),
+  };
+}
+
+function readCocScores(sheet, input) {
+  const saved = input.coc;
+  const keys = Object.keys(cocScoreLabels);
+  const numbers = (values, names) => Object.fromEntries(names.map(key => [key, number(values?.[key])]));
+  const data = sheet.coc = {
+    base: numbers(saved?.base ?? sheet.abilities, [...abilities, 'luck']),
+    increase: numbers(saved?.increase, keys), temporary: numbers(saved?.temporary, keys),
+    remaining: numbers(saved?.remaining, ['HP', 'MP', 'SAN', 'luck']),
+    fallback: numbers(saved?.fallback, ['HP', 'MP', 'SAN', 'idea', 'luck', 'knowledge', 'move', 'build']),
+    moveBonus: sheet.edition === 7 ? number(saved?.moveBonus) : null,
+    damageOverride: string(saved?.damageOverride), sanMaximum: number(saved?.sanMaximum),
+  };
+  if (!saved) {
+    const original = sheet.source.kind === 'iachara' ? sheet.source.original?.abilities : null;
+    const recover = (key, expected, derived, rolled = false) => {
+      const row = original?.[cocIacharaKeys[key]];
+      if (!row || typeof row !== 'object') return false;
+      const increase = number(row.fixedDiff);
+      const temporary = number(row.tmpFixedDiff);
+      const base = number(row.value) ?? derived;
+      if (key !== 'SAN' && adjusted(base, increase, temporary) !== expected) return false;
+      if (rolled) data.base[key] = base;
+      else if (derived == null && base != null) data.fallback[key] = base;
+      data.increase[key] = increase;
+      data.temporary[key] = temporary;
+      return true;
+    };
+    for (const key of abilities) recover(key, sheet.abilities[key], null, true);
+    const legacyLuck = sheet.status.幸運.max ?? sheet.status.幸運.value;
+    if (sheet.edition === 7 && !recover('luck', legacyLuck, null, true)) data.base.luck = legacyLuck;
+    const initial = cocFigures(sheet);
+    const legacy = {
+      HP: sheet.status.HP.max, MP: sheet.status.MP.max, idea: sheet.idea, knowledge: sheet.knowledge,
+      ...(sheet.edition === 6 ? { luck: legacyLuck } : {}),
+    };
+    for (const [key, value] of Object.entries(legacy)) {
+      const base = initial.base[key];
+      if (recover(key, value, base) || value == null) continue;
+      if (base == null) data.fallback[key] = value;
+      else if (value !== base) data.increase[key] = value - base;
+    }
+    recover('SAN', null, initial.base.SAN);
+    for (const [key, label] of [['HP', 'HP'], ['MP', 'MP'], ['luck', '幸運']]) {
+      const { value, max } = sheet.status[label];
+      if (value != null && value !== (max ?? initial.scores[key])) data.remaining[key] = value;
+    }
+    data.remaining.SAN = sheet.status.SAN.value;
+    if (sheet.status.SAN.max !== initial.status.SAN.max) data.sanMaximum = sheet.status.SAN.max;
+    if (sheet.edition === 7) {
+      if (initial.moveBase == null) data.fallback.move = sheet.move;
+      data.moveBonus = initial.moveBase != null && sheet.move != null ? sheet.move - initial.moveBase : number(original?.userMOV);
+      data.fallback.build = sheet.build;
+    }
+    if (sheet.damageBonus && sheet.damageBonus.replace(/^\+0$/, '0') !== initial.damageBonus) data.damageOverride = sheet.damageBonus;
+  }
+  const figures = cocFigures(sheet);
+  Object.assign(sheet, { abilities: figures.effective, status: figures.status, build: figures.build, move: figures.move,
+    damageBonus: figures.damageBonus, idea: figures.scores.idea, knowledge: figures.scores.knowledge });
 }
 
 export function blank(rule = 6) {
@@ -101,6 +230,7 @@ export function normalize(input = {}) {
     name: string(s?.name).trim(), category: categories.includes(s?.category) ? s.category : 'その他',
     value: number(s?.value), ...Object.fromEntries(skillFields.map(key => [key, number(s?.[key])])),
   })).filter(s => s.name);
+  if (sheet.system === 'coc') readCocScores(sheet, input);
   sheet.weapons = rows(input.weapons, ['name', 'value', 'damage', 'range', 'attacks', 'ammo', 'hp', 'malfunction', 'detail']);
   const itemFields = ['name', 'count', 'price', 'detail'];
   if (sheet.system === 'emoklore' || sheet.system === 'coc') itemFields.push('scope');

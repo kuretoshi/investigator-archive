@@ -1,4 +1,4 @@
-import { abilities, allocateSkill as allocate, backupFormat, blank, categories, list, nameParts, normalize, number, sharedMemo, skillKey, string, webUrl } from './model.mjs';
+import { abilities, allocateSkill as allocate, backupFormat, blank, categories, cocDamage, cocDerived, cocIacharaKeys, cocMove, list, nameParts, normalize, number, sharedMemo, skillKey, string, webUrl } from './model.mjs';
 import { fromCharashSheets, fromShinobi, parseGamePiece } from './game-formats.mjs';
 import { fromDxHokanjo, fromDxWarehouse, fromDxYtsheet, fromInsaneWarehouse, isDxWarehouse, isDxYtsheet, isInsaneWarehouse, parseExtraPiece } from './extra-formats.mjs';
 
@@ -38,27 +38,6 @@ const pick = (object, fields) => Object.fromEntries(Object.entries(fields).map((
 const linesOf = (object, labels) => Object.entries(labels).flatMap(([key, label]) => string(object?.[key]).trim() ? [`${label}：${object[key]}`] : []).join('\n');
 const joinSections = (...parts) => parts.filter(part => string(part).trim()).join('\n\n');
 const addPart = (name, part) => part && name ? `${name}（${part}）` : string(name);
-
-function moveBase({ STR, DEX, SIZ }) {
-  return STR > SIZ && DEX > SIZ ? 9 : STR < SIZ && DEX < SIZ ? 7 : 8;
-}
-
-function damageBase({ STR, SIZ }, edition) {
-  if (STR == null || SIZ == null) return { damageBonus: '', build: null };
-  const sum = STR + SIZ;
-  if (edition === 6) {
-    if (sum < 13) return { damageBonus: '-1D6', build: null };
-    if (sum < 17) return { damageBonus: '-1D4', build: null };
-    if (sum < 25) return { damageBonus: '0', build: null };
-    if (sum < 33) return { damageBonus: '+1D4', build: null };
-    return { damageBonus: `+${1 + Math.max(0, Math.floor((sum - 41) / 16) + 1)}D6`, build: null };
-  }
-  const steps = [[65, '-2', -2], [85, '-1', -1], [125, '+0', 0], [165, '+1D4', 1], [205, '+1D6', 2]];
-  const step = steps.find(([limit]) => sum < limit);
-  if (step) return { damageBonus: step[1], build: step[2] };
-  const extra = Math.floor((sum - 205) / 80);
-  return { damageBonus: `+${2 + extra}D6`, build: 3 + extra };
-}
 
 function imported(sheet, kind, url, original) {
   return normalize({ ...sheet, source: { kind, url, original } });
@@ -144,10 +123,10 @@ export function fromIachara(raw, url = '') {
   const edition = data.version === '7th' ? 7 : 6;
   const current = (key, fallback = null) => number(a[key]?.sum) ?? total(number(a[key]?.value) ?? fallback, a[key]?.fixedDiff, a[key]?.tmpFixedDiff);
   const values = Object.fromEntries(abilities.map(key => [key, current(key.toLowerCase())]));
-  const basicDamage = damageBase(values, edition);
-  const move = [values.STR, values.DEX, values.SIZ].every(value => value != null) ? moveBase(values) + (number(a.userMOV) ?? 0) : null;
-  const baseHp = values.SIZ == null || values.CON == null ? null : edition === 6 ? Math.ceil((values.SIZ + values.CON) / 2) : Math.floor((values.SIZ + values.CON) / 10);
-  const baseMp = values.POW == null ? null : edition === 6 ? values.POW : Math.floor(values.POW / 5);
+  const basicDamage = cocDamage(values, edition);
+  const moveBase = cocMove(values);
+  const move = moveBase == null ? null : moveBase + (number(a.userMOV) ?? 0);
+  const calculated = cocDerived(values, edition);
   const derived = (key, value) => current(key, value);
   const skills = iaGroups.flatMap((group, index) => [...list(data[group]?.static), ...list(data[group]?.additional)].map(row => {
     const base = number(row.defaultPoint) ?? (row.name === '回避' && values.DEX != null ? edition === 6 ? values.DEX * 2 : Math.floor(values.DEX / 2)
@@ -161,14 +140,14 @@ export function fromIachara(raw, url = '') {
     ...pick(p, { name: 'name', reading: 'furi', occupation: 'profession', age: 'age', sex: 'sex', birthplace: 'from', height: 'height', weight: 'weight', hair: 'hairColor', eyes: 'eyeColor', skin: 'skinColor' }),
     edition, tags: tags(p.tag), state: p.isLost ? 'lost' : 'active', portrait: list(p.icons).find(icon => webUrl(icon.url))?.url,
     abilities: values, status: {
-      HP: stat(derived('hp', baseHp)), MP: stat(derived('mp', baseMp)),
-      SAN: stat(number(a.sanCurrent) ?? derived('san', values.POW == null ? null : values.POW * (edition === 6 ? 5 : 1)), 99 - mythos),
-      幸運: stat(derived('luck', edition === 6 && values.POW != null ? values.POW * 5 : null)),
+      HP: stat(derived('hp', calculated.HP)), MP: stat(derived('mp', calculated.MP)),
+      SAN: stat(number(a.sanCurrent) ?? derived('san', calculated.SAN), 99 - mythos),
+      幸運: stat(derived('luck', calculated.luck)),
     },
     damageBonus: a.userDB || a.db || basicDamage.damageBonus, build: number(a.bld) ?? basicDamage.build,
     move: number(a.mov?.sum ?? a.mov?.value ?? a.mov) ?? (edition === 7 ? move : null),
-    idea: derived('ide', values.INT == null ? null : values.INT * (edition === 6 ? 5 : 1)),
-    knowledge: derived('know', values.EDU == null ? null : values.EDU * (edition === 6 ? 5 : 1)),
+    idea: derived('ide', calculated.idea),
+    knowledge: derived('know', calculated.knowledge),
     memo: data.memo, background: joinSections(
       list(data.backstory ?? data.backStory).flatMap(row => row?.value ? [`${row.name ?? row.label ?? row.title ?? '背景'}${row.checked ? ' ★' : ''}：${row.value}`] : []).join('\n'),
       list(data.passedScenarios).map(row => row?.name ?? string(row)).filter(Boolean).join('\n'),
@@ -244,6 +223,7 @@ function fromText(original, edition) {
     money: sections.収入と財産, memo: ia ? sections.メモ : t.match(/(?:^|\n)メモ[:：][ \t]*([\s\S]*?)(?=\n■簡易用■|$)/u)?.[1].trim(),
   });
   const statusMatch = (label, area) => area.normalize('NFKC').match(new RegExp(`^\\s*${label}\\s*:?\\s*(-?\\d+)?\\s*(?:/\\s*(-?\\d+))?`, 'm'));
+  const sheetRows = {};
   if (ia) {
     const area = sections.能力値 || '';
     for (const key of abilities) sheet.abilities[key] = number(statusMatch(key, area)?.[1]);
@@ -252,6 +232,13 @@ function fromText(original, edition) {
       sheet.status[key] = stat(m?.[1], m?.[2] ?? (key === 'SAN' ? null : m?.[1]));
     }
     const stats = area.normalize('NFKC');
+    const labels = { ...Object.fromEntries(abilities.map(key => [key, key])), HP: 'HP', MP: 'MP', SAN: '(?:SAN|正気度)', idea: '(?:IDE|アイデア)', luck: '(?:幸運|LUK)', knowledge: '知識' };
+    for (const [key, label] of Object.entries(labels)) {
+      const row = stats.match(new RegExp(`^[ \\t]*${label}[ \\t]*:?(?:[ \\t]+[+-]?\\d+){4}[ \\t]*$`, 'm'))?.[0];
+      if (!row) continue;
+      const [, value, fixedDiff, tmpFixedDiff] = row.match(/[+-]?\d+/g).map(Number);
+      sheetRows[cocIacharaKeys[key]] = { value, fixedDiff, tmpFixedDiff };
+    }
     const currentSan = stats.match(/^(?:SAN|正気度)[ \t]*:?[ \t]*(-?\d+)[ \t]*\/[ \t]*(-?\d+)/m);
     if (currentSan) sheet.status.SAN = stat(currentSan[1], currentSan[2]);
     for (const [key, label] of [['idea', '(?:IDE|アイデア)'], ['knowledge', '知識'], ['move', '(?:MOV|移動率)'], ['build', '(?:BLD|ビルド)']]) sheet[key] = number(statusMatch(label, stats)?.[1]);
@@ -285,7 +272,7 @@ function fromText(original, edition) {
     }
   }
   if (!sheet.name && !Object.values(sheet.abilities).some(x => x != null)) throw new Error('シートに読み込める項目がありません。');
-  return imported(sheet, ia ? 'iachara' : 'hokanjo', '', { text: t });
+  return imported(sheet, ia ? 'iachara' : 'hokanjo', '', ia ? { text: t, abilities: sheetRows } : { text: t });
 }
 
 export function parseImport(text, edition = 6) {
@@ -334,17 +321,17 @@ export function toHokanjo(sheet, includeMemo = false, defaults = {}) {
   };
   for (const [field, key] of Object.entries(hokanjoProfile)) out[key] = sheet[field];
   const numbers = abilityOrder(sheet.edition).map(key => sheet.abilities[key]);
-  const { SIZ, CON, POW, INT, EDU, DEX } = sheet.abilities;
-  const hp = SIZ == null || CON == null ? 0 : is7 ? Math.floor((SIZ + CON) / 10) : Math.ceil((SIZ + CON) / 2);
-  const mp = POW == null ? 0 : is7 ? Math.floor(POW / 5) : POW;
-  const move = moveBase(sheet.abilities);
-  const derived = is7 ? [[move, sheet.move], [hp, sheet.status.HP.value], [mp, sheet.status.MP.value]]
-    : [[hp, sheet.status.HP.value], [mp, sheet.status.MP.value], [POW * 5, null], [INT * 5, sheet.idea], [POW * 5, sheet.status.幸運.value], [Math.min(EDU * 5, 99), sheet.knowledge]];
+  const { POW, EDU, DEX } = sheet.abilities;
+  const base = cocDerived(sheet.abilities, sheet.edition);
+  const move = cocMove(sheet.abilities) ?? 8;
+  const derived = is7 ? [[move, sheet.move], [base.HP, sheet.status.HP.value], [base.MP, sheet.status.MP.value]]
+    : [[base.HP, sheet.status.HP.value], [base.MP, sheet.status.MP.value], [base.SAN, null], [base.idea, sheet.idea], [base.luck, sheet.status.幸運.value], [base.knowledge, sheet.knowledge]];
   numbers.forEach((value, index) => {
     for (const prefix of ['NA', 'NP', 'V_NA']) out[prefix + (index + 1)] = string(value);
     for (const prefix of ['NB', 'NS', 'NM']) out[prefix + (index + 1)] = '0';
   });
-  derived.forEach(([base, value], i) => {
+  derived.forEach(([natural, value], i) => {
+    const base = natural ?? 0;
     const key = i + 9;
     out['NA' + key] = string(base);
     out['NP' + key] = string(value ?? base);
@@ -421,31 +408,24 @@ export function toCharaenoTransfer(sheet, includeMemo = false) {
 export function toIachara(sheet, base, includeMemo = false) {
   const data = structuredClone(base);
   const edition = sheet.edition;
-  const { POW, SIZ, CON, INT, EDU, DEX } = sheet.abilities;
+  const { EDU, DEX } = sheet.abilities;
   Object.assign(data.profile, {
     name: sheet.name, furi: sheet.reading, profession: sheet.occupation, age: sheet.age, sex: sheet.sex, from: sheet.birthplace,
     height: sheet.height, weight: sheet.weight, hairColor: sheet.hair, eyeColor: sheet.eyes, skinColor: sheet.skin,
     isLost: sheet.state === 'lost', tag: sheet.tags.join(' '),
   });
-  for (const key of abilities) {
-    const name = key.toLowerCase();
-    if (sheet.abilities[key] != null) data.abilities[name] = { ...data.abilities[name], value: sheet.abilities[key], fixedDiff: 0, tmpFixedDiff: 0 };
-  }
-  const hp = edition === 6 ? Math.ceil((SIZ + CON) / 2) : Math.floor((SIZ + CON) / 10);
-  const mp = edition === 6 ? POW : Math.floor(POW / 5);
-  for (const [kind, value, derived] of [
-    ['hp', sheet.status.HP.value, hp], ['mp', sheet.status.MP.value, mp], ['ide', sheet.idea, INT * (edition === 6 ? 5 : 1)],
-    ['know', sheet.knowledge, EDU * (edition === 6 ? 5 : 1)], ['luck', sheet.status.幸運.value, POW * 5],
-  ]) {
-    if (value == null || !data.abilities[kind]) continue;
-    if (kind === 'luck' && edition === 7) data.abilities[kind] = { ...data.abilities[kind], value, fixedDiff: 0, tmpFixedDiff: 0 };
-    else data.abilities[kind] = { ...data.abilities[kind], fixedDiff: value - derived, tmpFixedDiff: 0 };
+  const derived = cocDerived(sheet.abilities, edition);
+  for (const [key, kind] of Object.entries(cocIacharaKeys)) {
+    const rolled = abilities.includes(key) || key === 'luck' && edition === 7;
+    const value = sheet.coc.base[key];
+    if (rolled && value == null && sheet.coc.increase[key] == null && sheet.coc.temporary[key] == null) continue;
+    const fallback = !rolled && derived[key] == null ? sheet.coc.fallback[key] : 0;
+    data.abilities[kind] = { ...data.abilities[kind], ...(rolled && value != null ? { value } : {}),
+      fixedDiff: (sheet.coc.increase[key] ?? 0) + (fallback ?? 0), tmpFixedDiff: sheet.coc.temporary[key] ?? 0 };
   }
   if (sheet.status.SAN.value != null) data.abilities.sanCurrent = sheet.status.SAN.value;
-  if (sheet.damageBonus) data.abilities.userDB = sheet.damageBonus;
-  if (edition === 7 && sheet.move != null) {
-    data.abilities.userMOV = sheet.move - moveBase(sheet.abilities);
-  }
+  data.abilities.userDB = sheet.coc.damageOverride;
+  if (edition === 7) data.abilities.userMOV = sheet.coc.moveBonus ?? (sheet.move == null ? 0 : sheet.move - (cocMove(sheet.abilities) ?? 8));
   const remaining = [...sheet.skills];
   for (const group of iaGroups) {
     data[group] ??= { static: [], additional: [] };

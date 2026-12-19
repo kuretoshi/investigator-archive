@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blank, ccfolia, normalize } from '../public/model.mjs';
+import { blank, ccfolia, cocFigures, normalize } from '../public/model.mjs';
 import { fromCharaeno, fromHokanjo, fromIachara, parseImport, toCharaenoTransfer, toHokanjo, toIachara } from '../public/formats.mjs';
 import { sourceAddress } from '../bridge.mjs';
 
@@ -75,10 +75,60 @@ test('いあきゃらの下書きはサイト側の所有者情報を維持す�
   assert.equal(sheet.status.SAN.value, 0);
 });
 
+test('クラシック版は補正を反映して派生値を計算し、旧シートの記録値を維持する', () => {
+  const existing = normalize({ edition: 6, abilities: { STR: 12, SIZ: 13, CON: 12, POW: 11, INT: 14, EDU: 12 },
+    status: { HP: { value: 8, max: 13 }, SAN: { value: 0, max: 96 } }, move: 8, build: 2 });
+  existing.coc.increase.CON = 2;
+  existing.coc.temporary.POW = -1;
+  existing.coc.increase.HP = 1;
+  const sheet = normalize(existing);
+  assert.deepEqual(sheet.status.HP, { value: 8, max: 15 });
+  assert.deepEqual(sheet.status.MP, { value: 10, max: 10 });
+  assert.deepEqual(sheet.status.SAN, { value: 0, max: 96 });
+  assert.equal(cocFigures(sheet).scores.SAN, 50);
+  assert.equal(sheet.status.幸運.value, 50);
+  assert.equal(sheet.idea, 70);
+  assert.equal(sheet.knowledge, 60);
+  assert.equal(sheet.damageBonus, '+1D4');
+  assert.equal(sheet.move, null);
+  assert.equal(sheet.build, null);
+  assert.deepEqual(normalize(JSON.parse(JSON.stringify(sheet))), sheet);
+});
+
+test('新版の能力値補正とMOV補正はいあきゃら形式で往復する', () => {
+  const raw = { version: '7th', profile: { name: '探索者' }, abilities: {
+    str: { value: 75 }, con: { value: 70 }, pow: { value: 60 }, dex: { value: 70 }, siz: { value: 80 }, int: { value: 65 },
+    edu: { value: 65, fixedDiff: 2 }, luck: { value: 85, fixedDiff: -12 }, hp: { fixedDiff: 2, tmpFixedDiff: -1 },
+    san: { fixedDiff: 3, tmpFixedDiff: -2 }, sanCurrent: 67, userMOV: 2,
+  }, knowledgeSkills: { static: [{ name: 'クトゥルフ神話', defaultPoint: 0, growthPoint: 4 }] } };
+  const sheet = fromIachara(raw);
+  const figures = cocFigures(sheet);
+  assert.equal(figures.base.knowledge, 67);
+  assert.equal(figures.base.HP, 15);
+  assert.equal(figures.scores.HP, 16);
+  assert.equal(figures.scores.SAN, 61);
+  assert.equal(figures.sanityThreshold, 53);
+  assert.equal(sheet.status.SAN.max, 95);
+  assert.equal(sheet.status.幸運.value, 73);
+  assert.equal(figures.moveBase, 7);
+  assert.equal(sheet.move, 9);
+  assert.equal(sheet.build, 1);
+  assert.equal(sheet.damageBonus, '+1D4');
+
+  const out = toIachara(sheet, raw);
+  assert.deepEqual(out.abilities.edu, { value: 65, fixedDiff: 2, tmpFixedDiff: 0 });
+  assert.deepEqual(out.abilities.hp, { fixedDiff: 2, tmpFixedDiff: -1 });
+  assert.deepEqual(out.abilities.san, { fixedDiff: 3, tmpFixedDiff: -2 });
+  assert.equal(out.abilities.userMOV, 2);
+  const reimported = fromIachara(out);
+  assert.deepEqual(cocFigures(reimported).scores, figures.scores);
+  assert.equal(reimported.move, sheet.move);
+});
+
 test('TXTから版、正気度の現在値、技能の配分を読み込む', () => {
   const text = [
     'いあきゃらテキスト 7版 v2.0.1', '【基本情報】', '名前: 名称 (めいしょう)', '職業: 記者',
-    '【能力値】', 'DEX     55     55      0       0', '正気度      50      50       0       0', '正気度 0 / 99',
+    '【能力値】', 'DEX     55     50      7      -2', '正気度      50      50       0       0', '正気度 0 / 99',
     '【技能値】', '探索技能', '目星     70      25      45      0       0       0',
     '【メモ】', 'テスト用メモ',
   ].join('\r\n');
@@ -86,6 +136,9 @@ test('TXTから版、正気度の現在値、技能の配分を読み込む', ()
   assert.equal(sheet.edition, 7);
   assert.equal(sheet.reading, 'めいしょう');
   assert.equal(sheet.abilities.DEX, 55);
+  assert.equal(sheet.coc.base.DEX, 50);
+  assert.equal(sheet.coc.increase.DEX, 7);
+  assert.equal(sheet.coc.temporary.DEX, -2);
   assert.deepEqual(sheet.status.SAN, { value: 0, max: 99 });
   assert.deepEqual(sheet.skills[0], { name: '目星', category: '探索', value: 70, base: 25, occupation: 45, interest: 0, growth: 0, other: 0 });
 });

@@ -1,4 +1,4 @@
-import { abilities, backupFormat, blank, categories, ccfolia, imageUrl, normalize, number, pointTotal, sources, statusFor, webUrl } from './model.mjs';
+import { abilities, backupFormat, blank, categories, ccfolia, cocFigures, cocScoreLabels, imageUrl, normalize, number, pointTotal, sources, statusFor, webUrl } from './model.mjs';
 import { cellCoords, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, ruleKey, ruleName, ruleOptions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiId, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
 import { charashFileLimit, charashToken, toCharash, toShinobi } from './game-formats.mjs';
 import { toExtraWarehouse } from './extra-formats.mjs';
@@ -154,6 +154,45 @@ function statusPanel(keys) {
     </div></div>`).join('')}</div></section>`;
 }
 
+function cocAbilityPanel() {
+  const figure = cocFigures(sheet);
+  const columns = Object.entries(cocScoreLabels);
+  const seven = sheet.edition === 7;
+  const output = (path, value) => `<output data-coc-value="${path}">${h(value ?? '—')}</output>`;
+  const rows = [
+    ['能力値', key => abilities.includes(key) || seven && key === 'luck'
+      ? input('coc.base.' + key, cocScoreLabels[key] + ' 能力値', sheet.coc.base[key], 'number')
+      : output('base.' + key, figure.base[key])],
+    ['増加分', key => input('coc.increase.' + key, cocScoreLabels[key] + ' 増加分', sheet.coc.increase[key], 'number')],
+    ['一時的', key => input('coc.temporary.' + key, cocScoreLabels[key] + ' 一時的', sheet.coc.temporary[key], 'number')],
+    ['現在値', key => output('scores.' + key, figure.scores[key])],
+  ];
+  const trackers = [['HP', 'HP'], ['MP', 'MP'], ['SAN', '正気度']];
+  if (sheet.coc.remaining.luck != null) trackers.push(['luck', '幸運']);
+  return `<section class="panel"><h3>能力値</h3>
+    <div class="table-scroll"><table class="coc-scores" aria-label="能力値と補正"><thead><tr><th scope="col"></th>
+      ${columns.map(([, label]) => `<th scope="col">${h(label)}</th>`).join('')}</tr></thead><tbody>
+      ${rows.map(([label, cell]) => `<tr><th scope="row">${label}</th>${columns.map(([key]) => `<td>${cell(key)}</td>`).join('')}</tr>`).join('')}
+    </tbody></table></div>
+    <div class="coc-details">
+      ${trackers.map(([key, label]) => {
+        const status = figure.status[key === 'luck' ? '幸運' : key];
+        return `<div class="coc-detail"><span>${h(label)}</span><div class="coc-inline">
+          ${input('coc.remaining.' + key, label + 'の記録値', sheet.coc.remaining[key], 'number')}
+          <span aria-label="上限">/ ${output('status.' + (key === 'luck' ? '幸運' : key) + '.max', status.max)}</span>
+        </div></div>`;
+      }).join('')}
+      <div class="coc-detail"><span>ダメージボーナス</span>${output('damageBonus', figure.damageBonus || '—')}
+        ${sheet.coc.damageOverride ? field('coc.damageOverride', 'ダメージボーナスの個別設定', sheet.coc.damageOverride) : ''}</div>
+      <div class="coc-detail" title="現在の正気度を基準に、5分の1を失ったときの値"><span>不定の目安</span>${output('sanityThreshold', figure.sanityThreshold)}</div>
+      ${seven ? `<div class="coc-detail"><span>ビルド</span>${output('build', figure.build)}</div>
+        <div class="coc-detail"><span>MOV（移動量）</span><div class="coc-inline">
+          ${output('moveBase', figure.moveBase)} <span aria-hidden="true">+</span>
+          ${input('coc.moveBonus', 'MOV補正', sheet.coc.moveBonus, 'number')}
+          <span aria-hidden="true">=</span> ${output('move', figure.move)}</div></div>` : ''}
+    </div></section>`;
+}
+
 function abilityPanel() {
   const game = extraGame();
   if (game) {
@@ -172,11 +211,7 @@ function abilityPanel() {
       <p class="help" data-emo-vitals>自動計算の上限 · HP ${base.HP ?? '—'} / MP ${base.MP ?? '—'}。現在値と上限は個別に設定できます。</p>
       ${statusPanel(statusFor(sheet.system))}`;
   }
-  return `<section class="panel"><h3>能力値</h3><div class="grid grid-4">
-    ${abilities.map(key => `<label class="field"><span class="ability-label">${key}</span>${input('abilities.' + key, key, sheet.abilities[key], 'number')}</label>`).join('')}
-    </div></section>${statusPanel(statusFor(sheet.system))}<section class="panel"><h3>副能力値</h3><div class="grid">
-    ${Object.entries({ damageBonus: 'ダメージボーナス', move: '移動率', build: 'ビルド', idea: 'アイデア', knowledge: '知識' }).map(([key, label]) => field(key, label, sheet[key], key === 'damageBonus' ? 'text' : 'number')).join('')}
-    </div></section>`;
+  return cocAbilityPanel();
 }
 
 function table(name, title, columns, rowData, extra = '', rowsToShow = null) {
@@ -337,6 +372,21 @@ function renderSaved() {
 }
 
 function updateGameFigures() {
+  if (sheet.system === 'coc') {
+    const values = main.querySelectorAll('[data-coc-value]');
+    if (!values.length) return;
+    const figures = cocFigures(sheet);
+    for (const cell of values) {
+      const value = cell.dataset.cocValue.split('.').reduce((object, key) => object[key], figures);
+      cell.textContent = value === '' || value == null ? '—' : value;
+    }
+    for (const field of main.querySelectorAll('[data-field^="coc.remaining."]')) {
+      const key = field.dataset.field.split('.').at(-1);
+      field.placeholder = figures.status[key === 'luck' ? '幸運' : key].value ?? '—';
+    }
+    main.querySelector('[data-field="coc.moveBonus"]')?.setAttribute('placeholder', '0');
+    return;
+  }
   if (sheet.system !== 'emoklore') return;
   const game = sheet.emoklore;
   const used = Object.keys(emoAbilities).filter(key => key !== 'fortune').reduce((sum, key) => sum + (sheet.abilities[key] ?? 0), 0);

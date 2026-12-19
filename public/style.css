@@ -89,7 +89,17 @@ h1, h2, h3, p { margin-top: 0; }
 .span-all { grid-column: 1 / -1; }
 .field { display: grid; gap: 6px; color: var(--muted); font-size: 12px; min-width: 0; }
 .field input, .field textarea, .field select { color: var(--text); font-size: 14px; }
-.ability-label { font-family: ui-monospace, monospace; color: var(--green); font-weight: 750; }
+.coc-scores { min-width: 760px; table-layout: fixed; }
+.coc-scores th:first-child { width: 63px; }
+.coc-scores thead th, .coc-scores td { text-align: center; }
+.coc-scores td input { width: 100%; padding-inline: 3px; text-align: center; }
+.coc-scores tr:last-child { background: var(--accent-bg); }
+.coc-scores output, .coc-detail output { font-variant-numeric: tabular-nums; color: var(--green); font-weight: 650; }
+.coc-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; margin-top: 17px; }
+.coc-detail { display: grid; align-content: start; gap: 7px; padding: 10px; border: 1px solid var(--stroke); border-radius: 7px; }
+.coc-detail > span { color: var(--muted); font-size: 12px; }
+.coc-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.coc-inline input { width: 64px; min-width: 0; }
 .vitals { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .vital { padding: 10px; border: 1px solid var(--stroke); border-radius: 7px; }
 .vital strong { display: block; margin-bottom: 8px; color: var(--green); }
