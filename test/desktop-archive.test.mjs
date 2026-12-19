@@ -199,7 +199,7 @@ test('ログインを検知すると同じブラウザーで一覧を読み、�
       return [account, list].find(filter);
     },
   };
-  const browser = { pages: () => [page], close: async () => { closed++; } };
+  const browser = Object.assign(new EventEmitter(), { pages: () => [page], close: async () => { closed++; } });
   const launch = t.mock.method(chromium, 'launchPersistentContext', async () => browser);
   const post = (path, body) => archive.handle(Object.assign(new Request(origin + '/api/import/iachara/' + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' }, body: JSON.stringify(body),
@@ -214,6 +214,14 @@ test('ログインを検知すると同じブラウザーで一覧を読み、�
   assert.equal(closed, 0);
   assert.equal((await post('save', {})).status, 201);
   assert.equal(closed, 1);
+  const pending = Promise.withResolvers();
+  const blocked = Promise.withResolvers();
+  t.mock.method(page, 'waitForResponse', () => { blocked.resolve(); return pending.promise; });
+  const second = post('watch', { browser: 'default' });
+  await blocked.promise;
+  await post('cancel', {});
+  assert.deepEqual(await (await second).json(), { cancelled: true });
+  assert.equal(closed, 2);
 });
 
 test('既定ブラウザーでサイトを開き、自動連携に未対応なら手動操作を案内する', async () => {

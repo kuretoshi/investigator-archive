@@ -259,9 +259,9 @@ export function fillShinobiForm(data) {
   return get('base.name').value;
 }
 
-function waitForPage(page, firefox, condition, timeout = time) {
+function waitForPage(page, firefox, condition, timeout = time, signal) {
   return firefox
-    ? page.waitForFunction(condition, { timeout })
+    ? page.waitForFunction(condition, { timeout, signal })
     : page.waitForFunction(condition, undefined, { timeout });
 }
 
@@ -724,18 +724,25 @@ export async function watchBulkImport(site, choice, profile, signal) {
   const { browser, puppeteer } = await openImportSession(choice, profile);
   let closing;
   const close = () => closing ??= browser.close();
-  const abort = () => { void close().catch(() => {}); };
+  const stopped = Promise.withResolvers();
+  const abort = () => stopped.reject(signal.reason);
+  const disconnect = () => stopped.reject(new Error('ログイン用ブラウザーが閉じられました。'));
+  const disconnectEvent = puppeteer ? 'disconnected' : 'close';
   signal.addEventListener('abort', abort, { once: true });
-  try {
+  browser.once(disconnectEvent, disconnect);
+  const read = async () => {
     signal.throwIfAborted();
     const page = (await browser.pages())[0] ?? await browser.newPage();
     const loginTimeout = 5 * 60_000;
     const login = site === 'iachara'
-      ? page.waitForResponse(iacharaSignedIn, { timeout: loginTimeout })
+      ? page.waitForResponse(iacharaSignedIn, { timeout: loginTimeout, ...(puppeteer ? { signal } : {}) })
       : waitForPage(page, puppeteer, () => location.origin === 'https://charash.jp' && location.pathname === '/'
-        && !!document.querySelector('.cs-gear button[aria-label="設定メニュー"]'), loginTimeout);
+        && !!document.querySelector('.cs-gear button[aria-label="設定メニュー"]'), loginTimeout, signal);
     await Promise.all([login, page.goto(importPages[site], navigation)]);
-    const result = site === 'iachara' ? await loadIacharaList(page) : await loadCharashList(page, puppeteer);
+    return site === 'iachara' ? loadIacharaList(page) : loadCharashList(page, puppeteer);
+  };
+  try {
+    const result = await Promise.race([read(), stopped.promise]);
     signal.throwIfAborted();
     return { result, close };
   } catch (error) {
@@ -743,5 +750,6 @@ export async function watchBulkImport(site, choice, profile, signal) {
     throw error;
   } finally {
     signal.removeEventListener('abort', abort);
+    browser.off(disconnectEvent, disconnect);
   }
 }
