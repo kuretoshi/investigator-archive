@@ -9,15 +9,22 @@ const linkBrowsers = {
   chrome: 'Google Chrome',
   msedge: 'Microsoft Edge',
   firefox: 'Firefox',
+  floorp: 'Floorp',
   brave: 'Brave',
   vivaldi: 'Vivaldi',
   chromium: 'Chromium',
 };
 
+const geckoBrowsers = new Set(['firefox', 'floorp']);
+const automaticBrowsers = process.platform === 'win32'
+  ? ['msedge', 'chrome', 'firefox', 'floorp']
+  : ['chrome', 'msedge', 'firefox', 'floorp'];
+
 const macExecutables = {
   'google chrome': ['chrome', 'Google Chrome'],
   'microsoft edge': ['msedge', 'Microsoft Edge'],
   firefox: ['firefox', 'firefox'],
+  floorp: ['floorp', 'floorp'],
   'brave browser': ['brave', 'Brave Browser'],
   vivaldi: ['vivaldi', 'Vivaldi'],
   chromium: ['chromium', 'Chromium'],
@@ -25,7 +32,7 @@ const macExecutables = {
 
 const windowsBrowsers = {
   'chrome.exe': 'chrome', 'msedge.exe': 'msedge', 'firefox.exe': 'firefox',
-  'brave.exe': 'brave', 'vivaldi.exe': 'vivaldi',
+  'floorp.exe': 'floorp', 'brave.exe': 'brave', 'vivaldi.exe': 'vivaldi',
 };
 
 export function identifyBrowser({ name, path } = {}) {
@@ -47,6 +54,7 @@ export function identifyBrowser({ name, path } = {}) {
 
 const locations = {
   firefox: ['Firefox', 'firefox', 'Mozilla Firefox/firefox.exe'],
+  floorp: ['Floorp', 'floorp', 'Ablaze Floorp/floorp.exe'],
   brave: ['Brave Browser', 'Brave Browser', 'BraveSoftware/Brave-Browser/Application/brave.exe'],
   vivaldi: ['Vivaldi', 'Vivaldi', 'Vivaldi/Application/vivaldi.exe'],
   chromium: ['Chromium', 'Chromium', 'Chromium/Application/chrome.exe'],
@@ -68,7 +76,7 @@ async function findExecutable(browser) {
 }
 
 async function launchSingle(browser, options, profile, path) {
-  if (browser === 'firefox') {
+  if (geckoBrowsers.has(browser)) {
     const executablePath = path ?? await findExecutable(browser);
     const { default: puppeteer } = await import('puppeteer-core');
     const instance = await puppeteer.launch({
@@ -98,7 +106,7 @@ function profileFor(choice, profile) {
 export async function openLoginBrowser(choice, profile, url) {
   const directory = profileFor(choice, profile);
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const args = choice.id === 'firefox'
+  const args = geckoBrowsers.has(choice.id)
     ? ['--foreground', '--no-remote', '--new-instance', '--profile', directory, '--url', url]
     : ['--user-data-dir=' + directory, '--new-window', '--no-first-run', '--no-default-browser-check', url];
   // Sign-in runs in a regular browser process using the same dedicated profile.
@@ -114,14 +122,13 @@ export async function launchBrowser(choice, options, profile) {
     return launchSingle(choice.id, options, profileFor(choice, profile), choice.path);
   }
   if (choice !== 'auto') return launchSingle(choice, options, profile && profile + '-' + choice);
-  const candidates = process.platform === 'win32' ? ['msedge', 'chrome', 'firefox'] : ['chrome', 'msedge', 'firefox'];
-  for (const browser of candidates) {
+  for (const browser of automaticBrowsers) {
     try {
       // Keep the original Chromium profile for the automatic setting.
-      return await launchSingle(browser, options, profile && (browser === 'firefox' ? profile + '-auto-firefox' : profile));
+      return await launchSingle(browser, options, profile && (geckoBrowsers.has(browser) ? profile + '-auto-' + browser : profile));
     } catch (error) {
       if (!error.message.includes('が見つかりません。')) throw error;
     }
   }
-  throw new Error('Chrome、Edge、Firefoxのいずれかをインストールしてください。');
+  throw new Error('Chrome、Edge、Firefox、Floorpのいずれかをインストールしてください。');
 }

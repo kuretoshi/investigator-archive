@@ -41,7 +41,9 @@ Windowsでの開発は `npm.cmd ci` と `npm.cmd start`、Macでは `npm ci` と
 
 ## 取り込み
 
-ブラウザー連携は、OSで設定した既定のブラウザーを使います。Chrome、Edge、Firefox、Brave、Vivaldi、Chromiumは連携専用プロファイルで開きます。Firefoxで自動連携するには最新版が必要です。Safariなど自動連携に対応していないブラウザーでもサイトを開けます。取り込みには、サイトのTXTやJSONなどのファイル出力を利用できます。
+ブラウザー連携は、OSで設定した既定のブラウザーを使います。Chrome、Edge、Firefox、Floorp、Brave、Vivaldi、Chromiumは連携専用プロファイルで開きます。FirefoxとFloorpで自動連携するには最新版が必要です。Safariなど自動連携に対応していないブラウザーでもサイトを開けます。取り込みには、サイトのTXTやJSONなどのファイル出力を利用できます。
+
+いあきゃらの公開URLの取り込みでは、既定のブラウザーとの連携ができない場合、インストール済みのChrome、Edge、Firefox、Floorpを使います。
 
 | サービス | 対応するデータ |
 | --- | --- |

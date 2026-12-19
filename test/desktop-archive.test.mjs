@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { chromium } from 'playwright-core';
+import puppeteer from 'puppeteer-core';
 import { createArchive, origin } from '../archive-api.mjs';
 import { convertIacharaList } from '../bridge.mjs';
 import { identifyBrowser } from '../link-browser.mjs';
@@ -140,4 +141,50 @@ test('既定ブラウザーでサイトを開き、自動連携に未対応な�
   const path = process.platform === 'win32' ? 'C:\\Program Files\\Mozilla Firefox\\firefox.exe' : '/Applications/Firefox.app';
   assert.equal(identifyBrowser({ name: 'Firefox', path }).id, 'firefox');
   await archive.close();
+});
+
+test('いあきゃらの公開URLは既定のFloorpか、対応する別のブラウザーで読み込む', async t => {
+  const url = 'https://iachara.com/view/123';
+  const reply = {
+    url: () => 'https://apiv3.iachara.com/v3/charasheet/123',
+    request: () => ({ method: () => 'GET' }),
+    ok: () => true,
+    json: async () => ({ data: { data: { version: '7th', profile: { name: '公開シート' }, abilities: {} } } }),
+  };
+  let closes = 0;
+  const browser = {
+    newPage: async () => ({
+      goto: async address => assert.equal(address, url),
+      waitForResponse: async filter => {
+        assert.ok(filter(reply));
+        return reply;
+      },
+    }),
+    close: async () => { closes++; },
+  };
+  const floorp = t.mock.method(puppeteer, 'launch', async () => browser);
+  const chromiumFallback = t.mock.method(chromium, 'launch', async () => browser);
+  const path = process.platform === 'win32' ? 'C:\\Program Files\\Ablaze Floorp\\floorp.exe' : '/Applications/Floorp.app';
+  let preferred = { name: 'Floorp', path };
+  const archive = createArchive(join(tmpdir(), 'unused-public-import-test'), { getDefaultBrowser: async () => preferred });
+  t.after(() => archive.close());
+  async function readPublicSheet() {
+    const response = await archive.handle(Object.assign(new Request(origin + '/api/import', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' }, body: JSON.stringify({ url }),
+    }), { initiatorOrigin: origin }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json())[0].name, '公開シート');
+  }
+  await readPublicSheet();
+  assert.equal(floorp.mock.callCount(), 1);
+  const [options] = floorp.mock.calls[0].arguments;
+  assert.equal(options.browser, 'firefox');
+  assert.equal(options.executablePath, process.platform === 'win32' ? path : path + '/Contents/MacOS/floorp');
+  assert.equal(options.headless, true);
+  assert.equal(chromiumFallback.mock.callCount(), 0);
+
+  preferred = { name: 'Unrecognized Browser' };
+  await readPublicSheet();
+  assert.equal(chromiumFallback.mock.callCount(), 1);
+  assert.equal(closes, 2);
 });

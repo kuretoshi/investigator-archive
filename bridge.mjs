@@ -130,7 +130,8 @@ export async function importUrl(value, browserChoice = 'auto') {
       throw new Error('Charaenoの公開データを取得できませんでした。閲覧URLと公開範囲を確認してください。シートの「ココフォリア コマ」でコピーした駒JSONも取り込めます。');
     }
   }
-  const { instance: browser } = await launchBrowser(browserChoice, { headless: true, timeout: time });
+  const choice = typeof browserChoice === 'object' && !browserChoice.id ? 'auto' : browserChoice;
+  const { instance: browser } = await launchBrowser(choice, { headless: true, timeout: time });
   try {
     const page = await browser.newPage();
     const response = page.waitForResponse(r => r.url() === source.api && r.request().method() === 'GET', { timeout: time });
