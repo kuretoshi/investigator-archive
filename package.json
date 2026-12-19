@@ -1,6 +1,6 @@
 {
   "name": "investigator-archive",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "productName": "探索者アーカイブ",
@@ -17,7 +17,8 @@
   },
   "dependencies": {
     "fflate": "0.8.4",
-    "playwright-core": "1.66.1"
+    "playwright-core": "1.66.1",
+    "puppeteer-core": "26.3.0"
   },
   "devDependencies": {
     "electron": "45.8.2",
@@ -25,18 +26,29 @@
   },
   "build": {
     "appId": "jp.local.investigator.archive",
-    "directories": { "output": "dist" },
+    "directories": {
+      "output": "dist"
+    },
     "files": [
       "package.json",
       "desktop.mjs",
       "archive-api.mjs",
       "archive-import.mjs",
+      "charash-text.mjs",
       "bridge.mjs",
+      "link-browser.mjs",
       "assets/**/*",
       "public/**/*"
     ],
     "win": {
-      "target": [{ "target": "portable", "arch": ["x64"] }],
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
       "icon": "assets/app.ico",
       "executableName": "InvestigatorArchive",
       "signAndEditExecutable": false
@@ -51,6 +63,9 @@
       "hardenedRuntime": false,
       "notarize": false
     },
-    "portable": { "artifactName": "InvestigatorArchive.exe", "requestExecutionLevel": "user" }
+    "portable": {
+      "artifactName": "InvestigatorArchive.exe",
+      "requestExecutionLevel": "user"
+    }
   }
 }

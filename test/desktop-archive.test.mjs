@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdtemp, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { chromium } from 'playwright-core';
 import { createArchive, origin } from '../archive-api.mjs';
+import { convertIacharaList } from '../bridge.mjs';
+import { identifyBrowser } from '../link-browser.mjs';
 
 test('デスクトップ版は既存ライブラリーを開き、アプリからの保存だけを受け付ける', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'trpg-archive-test-'));
@@ -29,6 +33,9 @@ test('デスクトップ版は既存ライブラリーを開き、アプリか�
     assert.equal(record.edition, 7);
     const conflict = await call('/api/sheets/' + initial.id, { method: 'PUT', body: initial });
     assert.equal(conflict.status, 409);
+    const apply = await call('/api/export/iachara/apply', { method: 'POST', body: { sheet: record } });
+    assert.equal(apply.status, 422);
+    assert.match((await apply.json()).error, /連携ブラウザーを開く/);
     assert.deepEqual((await (await call('/api/library')).json()).sheets, [record]);
   } finally {
     await archive.close();
@@ -37,4 +44,100 @@ test('デスクトップ版は既存ライブラリーを開き、アプリか�
     }
     await rmdir(dir);
   }
+});
+
+test('いあきゃらのキャラ一覧から6版・7版を変換し、重複と不正な行を除く', () => {
+  const sixth = { id: 123, name: '六版', data: { version: '6th', profile: {}, abilities: { str: { value: 13 } } } };
+  const seventh = { id: '456', data: { version: '7th', profile: { name: '七版' }, abilities: { str: { value: 60 } } } };
+  const { sheets, failed } = convertIacharaList([sixth, seventh, sixth, { id: 789, data: {} }, null]);
+  assert.equal(failed, 2);
+  assert.deepEqual(sheets.map(sheet => [sheet.name, sheet.edition, sheet.abilities.STR, sheet.source.url]), [
+    ['六版', 6, 13, 'https://iachara.com/view/123'],
+    ['七版', 7, 60, 'https://iachara.com/view/456'],
+  ]);
+  assert.deepEqual(convertIacharaList([]), { sheets: [], failed: 0 });
+  assert.throws(() => convertIacharaList({ error: 'unauthenticated' }), /ログイン状態/);
+});
+
+test('いあきゃら一括取り込みは確認後に新規シートだけを保存する', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'trpg-archive-iachara-test-'));
+  const archive = createArchive(dir);
+  t.after(async () => {
+    await archive.close();
+    await rm(dir, { recursive: true, force: true });
+  });
+  const list = [
+    { id: 123, data: { version: '6th', profile: { name: 'いあきゃら側の名前' }, abilities: {} } },
+    { id: 456, data: { version: '7th', profile: { name: '新規の探索者' }, abilities: {} } },
+  ];
+  let address = 'about:blank';
+  let accountId = 'GUEST';
+  let listReads = 0;
+  const page = {
+    url: () => address,
+    isClosed: () => false,
+    goto: async url => { address = url; },
+    bringToFront: async () => {},
+    reload: async () => {},
+    waitForResponse: async filter => [
+      {
+        url: () => 'https://apiv3.iachara.com/v3/user/information',
+        request: () => ({ method: () => 'GET' }),
+        ok: () => false,
+        status: () => 304,
+        json: async () => ({ id: accountId }),
+      },
+      {
+        url: () => 'https://apiv3.iachara.com/v3/user/charasheet',
+        request: () => ({ method: () => 'GET' }),
+        ok: () => false,
+        status: () => 304,
+        json: async () => { listReads++; return list; },
+      },
+    ].find(filter),
+  };
+  const browser = Object.assign(new EventEmitter(), {
+    pages: () => [page],
+    close: async () => { browser.emit('close'); },
+  });
+  t.mock.method(chromium, 'launchPersistentContext', async () => browser);
+  const call = (path, body) => archive.handle(Object.assign(new Request(origin + '/api/' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' },
+    body: body && JSON.stringify(body),
+  }), { initiatorOrigin: origin }));
+  const saved = await call('sheets', { name: 'ローカルで編集済み', source: { kind: 'iachara', url: 'https://iachara.com/char/123/view' } });
+  assert.equal(saved.status, 201);
+  assert.equal((await call('import/iachara/open', {})).status, 200);
+  assert.equal((await call('import/iachara/preview', {})).status, 422);
+  assert.equal(listReads, 0);
+  accountId = 'test-account';
+  const preview = await call('import/iachara/preview', {});
+  assert.deepEqual(await preview.json(), { sheets: [{ name: '新規の探索者', edition: 7, skills: 0 }], skipped: 1, failed: 0 });
+  assert.equal((await (await call('library')).json()).sheets.length, 1);
+  const result = await call('import/iachara/save', {});
+  assert.equal(result.status, 201);
+  assert.equal((await result.json())[0].name, '新規の探索者');
+  assert.equal((await call('import/iachara/save', {})).status, 400);
+  const { sheets } = await (await call('library')).json();
+  assert.deepEqual(sheets.map(sheet => sheet.name), ['ローカルで編集済み', '新規の探索者']);
+});
+
+test('既定ブラウザーでサイトを開き、自動連携に未対応なら手動操作を案内する', async () => {
+  const opened = [];
+  const archive = createArchive(join(tmpdir(), 'unused-default-browser-test'), {
+    getDefaultBrowser: async () => ({ name: 'Unrecognized Browser' }),
+    openExternal: async url => { opened.push(url); },
+  });
+  const call = (path, body = {}) => archive.handle(Object.assign(new Request(origin + '/api/' + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-TRPG-App': 'local' }, body: JSON.stringify(body),
+  }), { initiatorOrigin: origin }));
+  assert.deepEqual(await (await call('import/iachara/open')).json(), { manual: true });
+  assert.deepEqual(opened, ['https://iachara.com/mypage']);
+  assert.equal((await call('import/iachara/preview')).status, 422);
+  assert.deepEqual(await (await call('export/charash/open', { sheet: { name: '探索者', edition: 7 } })).json(), { manual: true });
+  assert.equal(opened.at(-1), 'https://charash.jp/');
+  const path = process.platform === 'win32' ? 'C:\\Program Files\\Mozilla Firefox\\firefox.exe' : '/Applications/Firefox.app';
+  assert.equal(identifyBrowser({ name: 'Firefox', path }).id, 'firefox');
+  await archive.close();
 });

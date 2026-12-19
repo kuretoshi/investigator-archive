@@ -1,5 +1,5 @@
 import { cellCoords, cellId, emoAbilities, emoSkillDefaults, emoTarget, emoVitals, shinobiCategories, shinobiMatrix, shinobiId } from './game-rules.mjs';
-import { blank, list, normalize, number, sharedMemo, string, webUrl } from './model.mjs';
+import { abilities, allocateSkill, blank, categories, list, nameParts, normalize, number, sharedMemo, skillKey, string, webUrl } from './model.mjs';
 
 const sgBaseFields = { player: 'player', race: 'race', regulation: 'regulation', clan: 'upperstyle', subclan: 'substyle',
   clanRule: 'stylerule', enemy: 'foe', rank: 'level', exp: 'exp', cover: 'cover', belief: 'belief' };
@@ -24,10 +24,67 @@ const checkedZero = value => enabled(value) || value === '0' || value === 0;
 
 const charashItem = row => ({ name: row?.name, count: row?.quantity, detail: row?.note });
 const toCharashItem = row => ({ name: row.name, quantity: row.count, note: row.detail });
+const charashSkillCategories = { combat: '戦闘', search: '探索', action: '行動', negotiate: '交渉', knowledge: '知識' };
+const commonCocSkills = {
+  dodge: '回避', throw: '投擲', first_aid: '応急手当', locksmith: '鍵開け', listen: '聞き耳', psychoanalysis: '精神分析',
+  track: '追跡', climb: '登攀', library_use: '図書館', spot_hidden: '目星', drive_auto: '運転', mechanical_repair: '機械修理',
+  operate_heavy_machinery: '重機械操作', ride: '乗馬', swim: '水泳', pilot: '操縦', jump: '跳躍', electrical_repair: '電気修理',
+  navigate: 'ナビゲート', disguise: '変装', fast_talk: '言いくるめ', credit_rating: '信用', persuade: '説得',
+  language_own: '母国語', language_other: 'ほかの言語', medicine: '医学', occult: 'オカルト', cthulhu_mythos: 'クトゥルフ神話',
+  accounting: '経理', archaeology: '考古学', computer_use: 'コンピューター', psychology: '心理学', anthropology: '人類学',
+  electronics: '電子工学', law: '法律', history: '歴史',
+};
+const charashCocSkills = {
+  6: { ...commonCocSkills, kick: 'キック', grapple: '組みつき', fist: 'こぶし／パンチ', headbutt: '頭突き', martial_arts: 'マーシャルアーツ',
+    handgun: '拳銃', smg: 'サブマシンガン', shotgun: 'ショットガン', machine_gun: 'マシンガン', rifle: 'ライフル',
+    conceal: '隠す', hide: '隠れる', sneak: '忍び歩き', photography: '写真術', craft: '製作', bargain: '値切り',
+    chemistry: '化学', art: '芸術', biology: '生物学', geology: '地質学', astronomy: '天文学', natural_history: '博物学', physics: '物理学', pharmacy: '薬学' },
+  7: { ...commonCocSkills, fighting: '近接戦闘', firearms: '射撃', demolitions: '爆破', artillery: '砲', sleight_of_hand: '手さばき', stealth: '隠密',
+    appraise: '鑑定', read_lips: '読唇術', art_craft: '芸術/製作', diving: 'ダイビング', animal_handling: '動物使い',
+    intimidate: '威圧', charm: '魅惑', science: '科学', natural_world: '自然', survival: 'サバイバル', lore: '伝承', hypnosis: 'ヒプノーシス' },
+};
+const charashSkillIds = Object.fromEntries(Object.entries(charashCocSkills).map(([edition, catalog]) => [edition,
+  new Map(Object.entries(catalog).map(([id, name]) => [skillKey(name), id]))]));
+const skillAliases = new Map([
+  ['こぶし', 'fist'], ['コンピュータ', 'computer_use'], ['信用度', 'credit_rating'], ['他の言語', 'language_other'],
+  ['その他の言語', 'language_other'], ['芸術制作', 'art_craft'], ['芸術製作', 'art_craft'],
+]);
 
-export function fromCharash(raw, url = '') {
-  const emo = raw?.systems?.emoklore;
-  if (raw?.format !== 'charash-character' || raw.formatVersion !== 1 || !emo) throw new Error('キャラッシュのエモクロアTRPGシート（JSON形式 v1）を指定してください。');
+export function charashMainImage(raw, accepts) {
+  const candidates = list(raw.images).filter(row => row && accepts(row));
+  return candidates.find(row => row.main === true) ?? candidates[0];
+}
+
+export const charashSystems = ['emoklore', 'gaiacare', 'coc6', 'coc7', '10_st'];
+export const charashFileLimit = 200;
+const charashHost = 'https://charash.jp';
+const validCharashId = value => /^[\w-]{4,80}$/.test(string(value));
+const mainValue = item => number(item?.value) ?? number(item?.override) ?? number(item?.base) ?? number(item);
+const charashItems = profile => list(profile.belongings ?? profile.items).map(charashItem);
+const charashWeapon = row => ({ ...charashItem(row), value: row?.skill?.name, damage: row?.damage, range: row?.range,
+  attacks: row?.attacks, ammo: row?.ammo, malfunction: row?.malfunction, hp: row?.durability });
+
+function charashProfile(raw, game, url, system) {
+  const p = raw.profile || {};
+  const token = validCharashId(raw.charash?.sourceToken) ? raw.charash.sourceToken : charashToken(url);
+  const locked = [
+    ...list(p.memos).filter(row => row?.locked), ...list(p.spoilerMemos), ...list(game.systemMemos).filter(row => row?.locked),
+    ...list(game.backstory).filter(row => row?.locked).map(row => ({ title: row.label, body: row.text })),
+  ];
+  return {
+    name: p.name, reading: p.nameKana, occupation: p.occupation, sex: p.gender, birthplace: p.origin,
+    age: p.age?.value, height: p.height, weight: p.weight, hair: p.hairColor, eyes: p.eyeColor, tags: p.tags,
+    state: p.lost ? 'lost' : 'active', portrait: charashMainImage(raw, row => webUrl(row.url))?.url,
+    background: p.background, memo: [note(p.memos), note(game.systemMemos)].filter(Boolean).join('\n\n'),
+    privateMemo: locked.filter(row => row?.body).map(row => [row.title, row.body].filter(Boolean).join('\n')).join('\n\n'),
+    palette: game.palette, source: {
+      kind: 'charash', url: token ? `${charashHost}/view/${token}/${system}` : url,
+      original: { ...raw, systems: { [system]: game } },
+    },
+  };
+}
+
+function fromCharashEmoklore(raw, emo, view) {
   const p = raw.profile || {};
   const values = Object.fromEntries(Object.keys(emoAbilities).map(key => [key, number(emo.abilities?.[key]?.value) ?? number(emo.abilities?.[key]?.base)]));
   const defaults = emoVitals(values);
@@ -37,12 +94,8 @@ export function fromCharash(raw, url = '') {
     if (number(skill.value) != null && emoTarget(row, values) !== number(skill.value)) row.target = skill.value;
     return row;
   });
-  const token = /^[\w-]{4,80}$/.test(string(raw.charash?.sourceToken)) ? raw.charash.sourceToken : '';
   return normalize({
-    system: 'emoklore', name: p.name, reading: p.nameKana, occupation: p.occupation, sex: p.gender, birthplace: p.origin,
-    age: p.age?.value, height: p.height, weight: p.weight, hair: p.hairColor, eyes: p.eyeColor, tags: p.tags,
-    state: p.lost ? 'lost' : 'active', portrait: list(raw.images).map(row => row?.url).find(value => webUrl(value)),
-    background: p.background, memo: [note(p.memos), note(emo.systemMemos)].filter(Boolean).join('\n\n'), palette: emo.palette,
+    ...view, system: 'emoklore',
     abilities: values, skills, status: {
       HP: stat(emo.derived?.hp?.value ?? emo.derived?.hp?.override ?? defaults.HP),
       MP: stat(emo.derived?.mp?.value ?? emo.derived?.mp?.override ?? defaults.MP),
@@ -50,33 +103,110 @@ export function fromCharash(raw, url = '') {
     },
     emoklore: { emotions: emo.resonance?.emotions, permanent: resonance?.permanent, echoes: emo.echoes,
       abilityBonus: emo.points?.ability?.bonus, skillBonus: emo.points?.skill?.bonus },
-    possessions: [...list(p.items).map(row => ({ ...charashItem(row), scope: 'profile' })), ...list(emo.items).map(charashItem)],
-    weapons: list(emo.weapons).map(row => ({ ...charashItem(row), value: row?.skill?.name, damage: row?.damage, range: row?.range,
-      attacks: row?.attacks, ammo: row?.ammo, malfunction: row?.malfunction, hp: row?.durability })),
-    source: { kind: 'charash', url: url || (token ? `https://charash.jp/view/${token}/emoklore` : ''), original: raw },
+    possessions: [...charashItems(p).map(row => ({ ...row, scope: 'profile' })), ...list(emo.items).map(charashItem)],
+    weapons: list(emo.weapons).map(charashWeapon),
   });
+}
+
+function fromCharashCoc(raw, data, view, edition) {
+  const d = data.derived || {};
+  const economy = data.economy || {};
+  const histories = list(data.backstory).filter(row => row?.text && !row.locked)
+    .map(row => [row.label, row.text].filter(Boolean).join('：'));
+  return normalize({
+    ...view, system: 'coc', edition,
+    abilities: Object.fromEntries(abilities.map(key => [key, mainValue(data.abilities?.[key])])),
+    status: { HP: stat(mainValue(d.hp)), MP: stat(mainValue(d.mp)),
+      SAN: stat(mainValue(d.san), d.san?.max ?? mainValue(d.san)), 幸運: stat(mainValue(d.luck)) },
+    damageBonus: d.damageBonus?.value ?? d.damageBonus?.override ?? d.damageBonus?.base,
+    idea: mainValue(d.idea), knowledge: mainValue(d.knowledge), move: mainValue(d.mov), build: mainValue(d.build),
+    skills: list(data.skills).filter(row => row?.name).map(row => ({
+      name: row.specialty ? `${row.name}（${row.specialty}）` : row.name, base: mainValue(row.base),
+      category: charashSkillCategories[row.category] ?? categories.find(label => string(row.category).includes(label)) ?? 'その他',
+      value: row.value, occupation: row.occupation, interest: row.interest, growth: row.growth, other: row.other,
+    })),
+    weapons: list(data.weapons).map(charashWeapon),
+    possessions: [...charashItems(raw.profile || {}).map(row => ({ ...row, scope: 'profile' })), ...list(data.items).map(charashItem)],
+    background: [view.background, ...histories].filter(Boolean).join('\n\n'),
+    money: Object.entries({ livingStandard: '生活水準', cash: '現金', assets: '資産', spending: '支出' })
+      .flatMap(([key, label]) => {
+        const data = economy[key];
+        const value = string(data?.value ?? data?.override ?? data?.base ?? data);
+        return value ? [label + '：' + value] : [];
+      }).join('\n'),
+  });
+}
+
+function extraCharashGear(raw, game) {
+  return {
+    weapons: list(game.weapons).filter(row => row?.name).map(row => ({ ...charashWeapon(row), skill: row.skill?.name })),
+    items: [...charashItems(raw.profile || {}), ...list(game.items).map(charashItem)],
+  };
+}
+
+function fromCharashGaia(raw, game, view) {
+  const level = game.resonance?.level;
+  const origin = list(game.skills).find(row => row?.id === 'origin_gc' || row?.marker === 'origin');
+  const emotion = game.resonance?.emotions || {};
+  return normalize({
+    ...view, system: 'gaiacare',
+    abilities: Object.fromEntries(Object.keys(emoAbilities).map(key => [key, mainValue(game.abilities?.[key])])),
+    status: { HP: stat(mainValue(game.derived?.hp)), MP: stat(mainValue(game.derived?.mp)), オリジン: stat(number(origin?.level) ?? mainValue(level)) },
+    gaiacare: {
+      species: game.species, origin: game.origin, permanent: level?.permanent,
+      abilityBonus: game.points?.ability?.bonus, skillBonus: game.points?.skill?.bonus,
+      surface: emotion.surface, hidden: emotion.hidden, roots: emotion.roots,
+      ...extraCharashGear(raw, game),
+      talents: list(game.skills).filter(row => row?.name).map(row => ({
+        name: row.name, specialty: row.specialty, level: row.level, ability: row.ability, target: row.value, fused: row.fused ? '1' : '',
+      })),
+      echoes: list(game.echoes).filter(row => row?.scenario).map(row => ({ name: row.scenario, emotion: row.emotion, consumed: row.consumed ? '1' : '' })),
+    },
+  });
+}
+
+function fromCharashLost(raw, game, view) {
+  return normalize({
+    ...view, system: '10_st',
+    '10_st': {
+      explodeName: game.explode?.name, explodeAbility: game.explode?.ability, demonName: game.demon?.name,
+      demonNature: game.demon?.nature, demonLayer: game.demon?.layer, demonAppearance: game.demon?.appearance,
+      ...extraCharashGear(raw, game),
+    },
+  });
+}
+
+export function fromCharashSheets(raw, url = '') {
+  if (raw?.format !== 'charash-character' || raw.formatVersion !== 1) throw new Error('キャラッシュ形式のJSON v1を指定してください。');
+  return charashSystems.flatMap(system => {
+    const game = Object.hasOwn(raw.systems ?? {}, system) && raw.systems[system];
+    if (!game || typeof game !== 'object' || Array.isArray(game)) return [];
+    const view = charashProfile(raw, game, url, system);
+    if (system === 'emoklore') return [fromCharashEmoklore(raw, game, view)];
+    if (system === 'gaiacare') return [fromCharashGaia(raw, game, view)];
+    if (system === '10_st') return [fromCharashLost(raw, game, view)];
+    return [fromCharashCoc(raw, game, view, system === 'coc7' ? 7 : 6)];
+  });
+}
+
+export function fromCharash(raw, url = '', system = 'emoklore') {
+  const sheets = fromCharashSheets(raw, url);
+  const sheet = sheets.find(row => (row.system === 'coc' ? 'coc' + row.edition : row.system) === system);
+  if (!sheet) throw new Error('キャラッシュの指定したゲームシステムのシートを取得できませんでした。');
+  return sheet;
 }
 
 export function charashToken(url) {
   const href = webUrl(url);
   if (!href) return '';
   const parsed = new URL(href);
-  return parsed.hostname === 'charash.jp' ? parsed.pathname.match(/^\/view\/([\w-]{4,80})(?:\/emoklore)?\/?$/)?.[1] || '' : '';
+  return parsed.hostname === 'charash.jp' ? parsed.pathname.match(/^\/view\/([\w-]{4,80})(?:\/(?:emoklore|gaiacare|coc6|coc7|10_st))?\/?$/)?.[1] || '' : '';
 }
 
-export function toCharash(sheet, includeMemo = false, update = false) {
+function toCharashEmoklore(sheet) {
   const game = sheet.emoklore;
   const vitals = emoVitals(sheet.abilities);
   const level = int(sheet.status.共鳴.value ?? 1);
-  const token = update ? charashToken(sheet.source.url) : '';
-  const profile = {
-    name: sheet.name, nameKana: sheet.reading, occupation: sheet.occupation, age: { value: sheet.age, auto: false },
-    gender: sheet.sex, origin: sheet.birthplace, height: sheet.height, weight: sheet.weight,
-    hairColor: sheet.hair, eyeColor: sheet.eyes, tags: sheet.tags, lost: sheet.state === 'lost',
-  };
-  const commonItems = sheet.possessions.filter(row => row.scope === 'profile');
-  if (commonItems.length || (token && list(sheet.source.original?.profile?.items).length)) profile.items = commonItems.map(toCharashItem);
-  if (includeMemo && sheet.background) profile.background = sheet.background;
   const emo = {
     abilities: Object.fromEntries(Object.entries(sheet.abilities).filter(([, value]) => value != null).map(([key, value]) => [key, { base: int(value) }])),
     derived: Object.fromEntries(['HP', 'MP'].filter(key => sheet.status[key].max != null || sheet.status[key].value != null).map(key => {
@@ -95,9 +225,90 @@ export function toCharash(sheet, includeMemo = false, update = false) {
       skill: row.value ? { id: sheet.skills.find(skill => skill.name === row.value)?.id ?? null, name: row.value } : null, damage: row.damage, range: row.range,
       attacks: row.attacks, ammo: row.ammo, malfunction: row.malfunction, durability: row.hp })),
   };
-  if (includeMemo && sheet.memo && !token) emo.systemMemos = [{ title: '探索者アーカイブ', body: sheet.memo }];
+  return emo;
+}
+
+function toCharashCoc(sheet, original) {
+  const edition = sheet.edition;
+  const catalog = charashCocSkills[edition];
+  const ids = charashSkillIds[edition];
+  const seven = edition === 7;
+  const scores = sheet.abilities;
+  const derived = {};
+  const fixed = value => ({ base: value, override: value, value });
+  const hp = sheet.status.HP.max ?? sheet.status.HP.value;
+  const mp = sheet.status.MP.max ?? sheet.status.MP.value;
+  const luck = sheet.status.幸運.value ?? sheet.status.幸運.max;
+  const san = sheet.status.SAN.value;
+  if (hp != null) derived.hp = fixed(hp);
+  if (mp != null) derived.mp = fixed(mp);
+  if (luck != null) derived.luck = seven ? { value: luck } : fixed(luck);
+  if (sheet.damageBonus) derived.damageBonus = fixed(sheet.damageBonus);
+  if (seven && sheet.build != null) derived.build = fixed(sheet.build);
+  if (seven && sheet.move != null) derived.mov = { value: sheet.move };
+  if (!seven && sheet.idea != null) derived.idea = fixed(sheet.idea);
+  if (!seven && sheet.knowledge != null) derived.knowledge = fixed(sheet.knowledge);
+  if (san != null) {
+    const start = (scores.POW ?? 0) * (seven ? 1 : 5);
+    derived.san = { start, bonus: san - start, value: san };
+    if (sheet.status.SAN.max != null) derived.san.max = sheet.status.SAN.max;
+  }
+  const skillRefs = new Map();
+  const skills = sheet.skills.map(row => {
+    const [label, specialty] = nameParts(row.name);
+    const key = skillKey(label);
+    const alias = skillAliases.get(key);
+    const id = ids.get(key) ?? (Object.hasOwn(catalog, alias) ? alias : null);
+    const name = id ? catalog[id] : row.name;
+    const { base, occupation, interest, growth, other } = allocateSkill(row);
+    const category = Object.keys(charashSkillCategories).find(key => charashSkillCategories[key] === row.category);
+    skillRefs.set(skillKey(row.name), { id, name: id && specialty ? `${name}（${specialty}）` : name });
+    return { id, name, specialty: id ? specialty : '', ...(category ? { category } : {}), base: { auto: false, value: base },
+      occupation, interest, growth, other, value: row.value ?? base + occupation + interest + growth + other };
+  });
   return {
-    format: 'charash-character', formatVersion: 1, profile, systems: { emoklore: emo },
+    abilities: Object.fromEntries(abilities.filter(key => scores[key] != null).map(key => {
+      const value = scores[key];
+      const base = number(original?.abilities?.[key]?.base) ?? value;
+      const ageBonus = number(original?.abilities?.[key]?.ageBonus) ?? 0;
+      return [key, { base, ageBonus, otherBonus: value - base - ageBonus, value }];
+    })),
+    derived, skills, palette: sheet.palette,
+    items: sheet.possessions.filter(row => row.scope !== 'profile').map(toCharashItem),
+    weapons: sheet.weapons.map(row => {
+      const rate = /^\s*\d+(?:\.\d+)?\s*[%％]?\s*$/u.test(row.value);
+      return { name: row.name, note: [row.detail, rate ? `成功率：${row.value}` : ''].filter(Boolean).join('\n'),
+        skill: row.value && !rate ? skillRefs.get(skillKey(row.value)) ?? { id: null, name: row.value } : null,
+        damage: row.damage, range: row.range, attacks: row.attacks, ammo: row.ammo, malfunction: row.malfunction, durability: row.hp };
+    }),
+  };
+}
+
+export function toCharash(sheet, includeMemo = false, update = false) {
+  const coc = sheet.system === 'coc';
+  const system = coc ? `coc${sheet.edition}` : 'emoklore';
+  const token = update ? charashToken(sheet.source.url) : '';
+  const profile = {
+    name: sheet.name, nameKana: sheet.reading, occupation: sheet.occupation, age: { value: sheet.age, auto: false },
+    gender: sheet.sex, origin: sheet.birthplace, height: sheet.height, weight: sheet.weight,
+    hairColor: sheet.hair, eyeColor: sheet.eyes, tags: sheet.tags, lost: sheet.state === 'lost',
+  };
+  const commonItems = sheet.possessions.filter(row => row.scope === 'profile');
+  const itemsKey = coc ? 'belongings' : 'items';
+  if (commonItems.length || (token && list(sheet.source.original?.profile?.[itemsKey]).length && !coc)) {
+    profile[itemsKey] = commonItems.map(toCharashItem);
+  }
+  if (includeMemo && sheet.background) profile.background = sheet.background;
+  const original = sheet.source.original?.systems?.[system];
+  const data = coc ? toCharashCoc(sheet, original) : toCharashEmoklore(sheet);
+  if (coc && token) {
+    for (const key of ['items', 'weapons']) {
+      if (!data[key].length && !list(original?.[key]).length) delete data[key];
+    }
+  }
+  if (includeMemo && sheet.memo && !token) data.systemMemos = [{ title: '探索者アーカイブ', body: sheet.memo }];
+  return {
+    format: 'charash-character', formatVersion: 1, profile, systems: { [system]: data },
     ...(token ? { charash: { sourceToken: token } } : {}),
   };
 }

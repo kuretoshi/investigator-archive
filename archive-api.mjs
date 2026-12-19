@@ -2,10 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { zipSync } from 'fflate';
 import { backupFormat, normalize } from './public/model.mjs';
 import { parseImport } from './public/formats.mjs';
-import { createBridge, importUrl } from './bridge.mjs';
+import { createBridge, importPages, importUrl, sourceAddress, templates } from './bridge.mjs';
+import { charashFileLimit, charashToken, toCharash } from './public/game-formats.mjs';
+import { ruleKey } from './public/game-rules.mjs';
+import { identifyBrowser } from './link-browser.mjs';
 import { importCharashZip } from './archive-import.mjs';
+import { fromCharashText, isCharashText } from './charash-text.mjs';
 
 export const scheme = 'trpg-archive';
 export const origin = scheme + '://archive';
@@ -16,6 +21,7 @@ const staticFiles = {
   '/model.mjs': ['model.mjs', 'text/javascript; charset=utf-8'],
   '/game-rules.mjs': ['game-rules.mjs', 'text/javascript; charset=utf-8'],
   '/game-formats.mjs': ['game-formats.mjs', 'text/javascript; charset=utf-8'],
+  '/extra-formats.mjs': ['extra-formats.mjs', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 
@@ -58,16 +64,69 @@ function createRecord(sheet, old) {
   return { ...data, id: old?.id ?? randomUUID(), createdAt: old?.createdAt ?? now, updatedAt: now, revision: (old?.revision ?? 0) + 1 };
 }
 
+function charashExportFiles(records, includeMemo, update) {
+  let totalBytes = 0;
+  return records.map((record, index) => {
+    const text = JSON.stringify(toCharash(record, includeMemo, update));
+    const size = Buffer.byteLength(text);
+    if (size > 5_000_000) throw new RequestError(413, `「${record.name}」の出力データが5 MBを超えています。`);
+    totalBytes += size;
+    if (totalBytes > 20_000_000) throw new RequestError(413, '出力データが合計20 MBを超えています。シートを分けて出力してください。');
+    return { name: records.length === 1 ? 'character.json' : `${String(index + 1).padStart(3, '0')}.json`, text };
+  });
+}
+
 function simplify(error, message) {
   return /[ぁ-んァ-ヶ一-龠]/.test(error.message) ? error.message : message;
 }
 
-export function createArchive(dataDirectory) {
+function externalKey(sheet, site) {
+  if (!sheet.source?.url) return '';
+  if (site === 'charash') {
+    const id = charashToken(sheet.source.url);
+    return id ? id + '/' + ruleKey(sheet) : '';
+  }
+  try {
+    const source = sourceAddress(sheet.source.url);
+    return source.kind === 'iachara' ? source.url : '';
+  } catch { return ''; }
+}
+
+function newExternalSheets(incoming, saved, site) {
+  const existing = new Set(saved.map(sheet => externalKey(sheet, site)).filter(Boolean));
+  return incoming.filter(sheet => {
+    const key = externalKey(sheet, site);
+    if (key && existing.has(key)) return false;
+    if (key) existing.add(key);
+    return true;
+  });
+}
+
+export function createArchive(dataDirectory, { getDefaultBrowser, openExternal } = {}) {
   const file = join(dataDirectory, 'characters.json');
   const previous = join(dataDirectory, 'characters.previous.json');
-  const bridge = createBridge(join(dataDirectory, 'browser'));
+  const bridges = new Map();
   let mutations = Promise.resolve();
   let exporting = false;
+  const pendingImports = new Map();
+
+  async function browserChoice() {
+    if (!getDefaultBrowser) return 'auto';
+    return identifyBrowser(await getDefaultBrowser().catch(() => ({})));
+  }
+
+  function bridgeFor(choice) {
+    const key = typeof choice === 'string' ? choice : choice.id;
+    if (!key) throw new RequestError(422, '既定のブラウザーは自動連携に対応していません。サイトで書き出したファイルを取り込めます。');
+    if (!bridges.has(key)) bridges.set(key, createBridge(join(dataDirectory, 'browser'), choice));
+    return bridges.get(key);
+  }
+
+  async function openUnsupportedBrowser(choice, url) {
+    if (typeof choice === 'string' || choice.id || !openExternal) return false;
+    await openExternal(url);
+    return true;
+  }
 
   async function readLibrary() {
     try {
@@ -129,10 +188,53 @@ export function createArchive(dataDirectory) {
       }
       if (path === '/api/import' && method === 'POST') {
         try {
-          const items = body.url ? [await importUrl(body.url)] : body.zip ? importCharashZip(body.zip) : parseImport(String(body.text ?? ''), body.rule ?? body.edition);
+          const text = String(body.text ?? '');
+          const items = body.url ? [await importUrl(body.url, await browserChoice())]
+            : body.zip ? importCharashZip(body.zip)
+              : isCharashText(text) ? [fromCharashText(text)] : parseImport(text, body.rule ?? body.edition);
           return json(items.map(item => ({ ...item, name: item.name || '無名の探索者' })));
         } catch (error) {
           throw new RequestError(422, simplify(error, '公開範囲とURLを確認してください。TXTまたはココフォリア駒JSONも取り込めます。'));
+        }
+      }
+      const batchImport = /^\/api\/import\/(iachara|charash)\/(open|preview|save)$/.exec(path);
+      if (batchImport && method === 'POST') {
+        const [, site, action] = batchImport;
+        const siteName = site === 'iachara' ? 'いあきゃら' : 'キャラッシュ';
+        if (action === 'save') {
+          const batch = pendingImports.get(site);
+          if (!batch?.length) throw new RequestError(400, '追加するシートがありません。先にキャラ一覧を読み込んでください。');
+          const added = await changeLibrary(sheets => {
+            const value = newExternalSheets(batch, sheets, site).map(item => createRecord(item));
+            return { value, sheets: [...sheets, ...value] };
+          });
+          if (pendingImports.get(site) === batch) pendingImports.delete(site);
+          return json(added, 201);
+        }
+        pendingImports.delete(site);
+        try {
+          const choice = await browserChoice();
+          if (action === 'open') {
+            if (await openUnsupportedBrowser(choice, importPages[site])) return json({ manual: true });
+            return json(await bridgeFor(choice).openImportLogin(site));
+          }
+          const bridge = bridgeFor(choice);
+          const result = await (site === 'iachara' ? bridge.readIacharaList() : bridge.readCharashList());
+          const library = await readLibrary();
+          const candidates = newExternalSheets(result.sheets, library.sheets, site);
+          pendingImports.set(site, candidates);
+          return json({
+            sheets: candidates.map(sheet => site === 'iachara'
+              ? { name: sheet.name, edition: sheet.edition, skills: sheet.skills.length }
+              : { name: sheet.name, system: sheet.system, edition: sheet.edition }),
+            skipped: result.sheets.length - candidates.length,
+            failed: result.failed,
+            ...(site === 'charash' ? { characters: result.characters } : {}),
+          });
+        } catch (error) {
+          if (error instanceof RequestError) throw error;
+          const context = action === 'open' ? 'ログイン用ブラウザーを開けませんでした。' : 'キャラ一覧を読み込めませんでした。';
+          throw new RequestError(422, simplify(error, siteName + 'の' + context));
         }
       }
       if (path === '/api/import/save' && method === 'POST') {
@@ -142,17 +244,51 @@ export function createArchive(dataDirectory) {
           return { value, sheets: [...sheets, ...value] };
         }), 201);
       }
-      const exportPath = path.match(/^\/api\/export\/(iachara|hokanjo|charaeno|shinobi)\/(open|apply)$/);
+      const exportPath = path.match(/^\/api\/export\/(iachara|hokanjo|charaeno|charash|shinobi|insane|dx3)\/(open|apply)$/);
       if (exportPath && method === 'POST') {
         if (exporting) throw new RequestError(409, '他のサイト出力を処理中です。');
         const [, site, action] = exportPath;
-        const record = createRecord(body.sheet);
-        if (record.system !== (site === 'shinobi' ? 'shinobigami' : 'coc')) throw new RequestError(422, 'このゲームシステムに対応した出力先を選んでください。');
+        if (site === 'charash' && action !== 'open') throw new RequestError(404, 'キャラッシュではインポート確認画面を使用します。');
         exporting = true;
         try {
-          return json(await bridge[action](record, body.includeMemo === true, site === 'shinobi' && body.includeSecrets === true));
+          const batch = site === 'charash' && Object.hasOwn(body, 'ids');
+          let records;
+          if (batch) {
+            if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > charashFileLimit || body.ids.some(id => typeof id !== 'string')) {
+              throw new RequestError(400, `出力するシートを1〜${charashFileLimit}件選んでください。`);
+            }
+            const current = new Map((await readLibrary()).sheets.map(sheet => [sheet.id, sheet]));
+            records = [...new Set(body.ids)].map(id => {
+              const saved = current.get(id);
+              if (!saved) throw new RequestError(404, '選んだシートが見つかりません。ライブラリーを開き直してください。');
+              return createRecord(saved);
+            });
+          } else {
+            records = [createRecord(body.sheet)];
+          }
+          const allowedSystem = { shinobi: 'shinobigami', insane: 'insane', dx3: 'dx3' }[site] ?? 'coc';
+          if (records.some(record => record.system !== allowedSystem)) throw new RequestError(422, 'このゲームシステムに対応した出力先を選んでください。');
+          const choice = await browserChoice();
+          if (site === 'charash') {
+            const files = charashExportFiles(records, body.includeMemo === true, !batch && body.updateCharash === true);
+            if (await openUnsupportedBrowser(choice, templates.charash())) {
+              if (!batch) return json({ manual: true });
+              const contents = Object.fromEntries(files.map(({ text }, index) => [`${index + 1}/character.json`, Buffer.from(text)]));
+              return json({ manual: true, zip: Buffer.from(zipSync(contents)).toString('base64') });
+            }
+            return json(await bridgeFor(choice).previewCharashExport(files));
+          }
+          const [record] = records;
+          if (action === 'open' && await openUnsupportedBrowser(choice, templates[site](record.edition))) {
+            return json({ manual: true });
+          }
+          const bridge = bridgeFor(choice);
+          return json(await bridge[action](site, record, body.includeMemo === true, site === 'shinobi' && body.includeSecrets === true));
         } catch (error) {
-          throw new RequestError(422, simplify(error, '連携用ブラウザーの表示を確認し、同じ版の編集画面でやり直してください。'));
+          if (error instanceof RequestError) throw error;
+          throw new RequestError(422, simplify(error, site === 'charash'
+            ? 'キャラッシュのインポート確認画面を開けませんでした。ブラウザーの表示を確認してください。'
+            : '連携用ブラウザーの表示を確認し、同じ版の編集画面でやり直してください。'));
         } finally {
           exporting = false;
         }
@@ -164,5 +300,5 @@ export function createArchive(dataDirectory) {
     }
   }
 
-  return { handle, close: async () => { await mutations; await bridge.close(); } };
+  return { handle, close: async () => { await mutations; await Promise.all([...bridges.values()].map(bridge => bridge.close())); } };
 }

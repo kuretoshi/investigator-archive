@@ -69,7 +69,10 @@ if (!app.requestSingleInstanceLock()) {
     const home = mac
       ? join(app.getPath('appData'), 'InvestigatorArchive')
       : process.env.PORTABLE_EXECUTABLE_DIR || (app.isPackaged ? dirname(process.execPath) : app.getAppPath());
-    archive = createArchive(resolve(process.env.TRPG_DATA_DIR || join(home, 'data')));
+    archive = createArchive(resolve(process.env.TRPG_DATA_DIR || join(home, 'data')), {
+      getDefaultBrowser: () => app.getApplicationInfoForProtocol('https://iachara.com/'),
+      openExternal: url => shell.openExternal(url),
+    });
     protocol.handle(scheme, archive.handle);
     if (mac) Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
     showWindow();

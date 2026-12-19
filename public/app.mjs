@@ -1,6 +1,7 @@
 import { abilities, backupFormat, blank, categories, ccfolia, imageUrl, normalize, number, pointTotal, sources, statusFor, webUrl } from './model.mjs';
-import { cellCoords, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, ruleKey, ruleName, ruleOptions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiId, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
-import { charashToken, toCharash, toShinobi } from './game-formats.mjs';
+import { cellCoords, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, ruleKey, ruleName, ruleOptions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiId, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
+import { charashFileLimit, charashToken, toCharash, toShinobi } from './game-formats.mjs';
+import { toExtraWarehouse } from './extra-formats.mjs';
 
 const main = document.querySelector('#main');
 const library = document.querySelector('#library');
@@ -13,12 +14,22 @@ const search = document.querySelector('#search');
 const workingTabs = { profile: '基本情報', abilities: '能力値', skills: '技能', equipment: '装備・所持品', notes: 'メモ' };
 const emoTabs = { profile: '基本情報', abilities: '能力値', skills: '技能', resonance: '共鳴', equipment: '装備・所持品', notes: 'メモ' };
 const shinobiTabs = { profile: '基本情報', abilities: '生命力・特技', ninja: '忍法・奥義', scenario: 'シナリオ・関係', notes: 'メモ' };
-const sheetTabs = () => sheet.system === 'shinobigami' ? shinobiTabs : sheet.system === 'emoklore' ? emoTabs : workingTabs;
+const extraGame = () => Object.hasOwn(extraGames, sheet?.system) ? extraGames[sheet.system] : null;
+function sheetTabs() {
+  const game = extraGame();
+  if (game) return { profile: '基本情報', ...(game.status.length ? { abilities: '能力値・状態' } : {}),
+    ...Object.fromEntries(Object.entries(game.sections).map(([key, section]) => [key, section.title])), notes: 'メモ' };
+  return sheet.system === 'shinobigami' ? shinobiTabs : sheet.system === 'emoklore' ? emoTabs : workingTabs;
+}
 const statusLabels = { active: '活動中', retired: '引退', lost: 'ロスト' };
 const destinations = {
-  coc: { ccfolia: 'ココフォリア', iachara: sources.iachara, hokanjo: sources.hokanjo, charaeno: sources.charaeno },
+  coc: { ccfolia: 'ココフォリア', iachara: sources.iachara, hokanjo: sources.hokanjo, charaeno: sources.charaeno, charash: sources.charash },
   emoklore: { ccfolia: 'ココフォリア', charash: sources.charash },
   shinobigami: { ccfolia: 'ココフォリア', shinobi: sources.shinobi },
+  insane: { ccfolia: 'ココフォリア', insane: sources.insane },
+  dx3: { ccfolia: 'ココフォリア', dx3: sources.dx3 },
+  gaiacare: { ccfolia: 'ココフォリア' },
+  '10_st': { ccfolia: 'ココフォリア' },
 };
 const emoSkillFields = { name: '技能名', specialty: '専門分野', marker: '種類', level: 'Lv', ability: '参照能力', target: '判定値の上書き' };
 const echoFields = { scenario: 'シナリオ', emotion: '感情', consumed: '消費済み' };
@@ -39,6 +50,7 @@ let destination = 'ccfolia';
 let includeMemo = false;
 let includeSecrets = false;
 let updateCharash = false;
+let charashBatchZip = '';
 let acquiredOnly = false;
 let busy = false;
 let loadError = '';
@@ -109,11 +121,13 @@ function renderLibrary() {
 
 function profilePanel() {
   const ninja = sheet.system === 'shinobigami';
-  const fields = { ...profileFields, name: ninja ? 'キャラクター名' : sheet.system === 'emoklore' ? '共鳴者名' : profileFields.name };
+  const game = extraGame();
+  const fields = { ...profileFields, name: ninja || game ? 'キャラクター名' : sheet.system === 'emoklore' ? '共鳴者名' : profileFields.name };
   if (ninja) delete fields.occupation;
   return `<section class="panel"><h3>プロフィール</h3><div class="grid">
     ${Object.entries(fields).map(([key, label]) => field(key, label, sheet[key])).join('')}
   </div></section>
+  ${game ? extraFields('ゲーム情報', game.profile) : ''}
   ${ninja ? `<section class="panel"><h3>流派・経歴</h3><div class="grid">
     ${Object.entries(shinobiFields).map(([key, label]) => key === 'race'
       ? `<label class="field"><span>${h(label)}</span><select data-field="shinobigami.race">${options({ 1: '忍者', 2: '一般人', 3: '半忍' }, sheet.shinobigami.race)}</select></label>`
@@ -141,6 +155,13 @@ function statusPanel(keys) {
 }
 
 function abilityPanel() {
+  const game = extraGame();
+  if (game) {
+    const attributes = Object.entries(game.abilities);
+    return (attributes.length ? `<section class="panel"><h3>能力値</h3><div class="grid grid-4">
+      ${attributes.map(([key, label]) => field('abilities.' + key, label, sheet.abilities[key], 'number')).join('')}</div></section>` : '')
+      + statusPanel(game.status) + (game.derived ? extraFields('副能力値', game.derived, true) : '');
+  }
   if (sheet.system === 'shinobigami') return statusPanel(statusFor(sheet.system)) + shinobiMatrixPanel();
   if (sheet.system === 'emoklore') {
     const base = emoVitals(sheet.abilities);
@@ -169,15 +190,36 @@ function table(name, title, columns, rowData, extra = '', rowsToShow = null) {
       <thead><tr>${Object.values(columns).map(label => `<th scope="col">${h(label)}</th>`).join('')}${isEmo ? '<th scope="col">判定値</th>' : ''}<th scope="col"></th></tr></thead>
       <tbody>${visible.map(index => { const row = rowData[index]; return `<tr>${Object.entries(columns).map(([key, label]) => {
         const path = `${name}.${index}.${key}`;
-        const choices = key === 'category' ? Object.fromEntries(categories.map(x => [x, x])) : key === 'marker' ? emoMarkers : key === 'ability' ? { '': '指定なし', ...emoAbilities } : null;
+        const choices = key === 'category' ? Object.fromEntries(categories.map(x => [x, x])) : key === 'marker' ? emoMarkers :
+          key === 'ability' ? { '': '指定なし', ...(extraGame()?.abilities ?? emoAbilities) } : null;
         const numeric = isSkill && (!isEmo || key === 'level' || key === 'target') && key !== 'name';
-        const boolean = key === 'consumed' || key === 'hidden' || name === 'shinobigami.relations' && ['location', 'secret', 'ougi'].includes(key);
+        const boolean = ['consumed', 'hidden', 'titus', 'revealed', 'fused'].includes(key) || name === 'insane.relationships' && key === 'secret' ||
+          name === 'shinobigami.relations' && ['location', 'secret', 'ougi'].includes(key);
         return `<td>${choices ? `<select data-field="${path}" aria-label="${h(label)}">${options(choices, row[key])}</select>` :
           boolean ? `<input type="checkbox" aria-label="${h(label)}" data-field="${path}" ${row[key] ? 'checked' : ''}>` :
             input(path, label, row[key], numeric ? 'number' : 'text')}</td>`;
       }).join('')}${isEmo ? `<td class="target-number" data-emo-target="${index}">${h(emoTarget(row, sheet.abilities) ?? '—')}</td>` : ''}
         <td>${button('remove-row', '×', 'quiet danger', `data-table="${name}" data-index="${index}" aria-label="${h(title)}の行を削除"`)}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="help">該当する項目がありません。</p>'}
   </section>`;
+}
+
+function extraFields(title, columns, numeric = false) {
+  return `<section class="panel"><h3>${h(title)}</h3><div class="grid">
+    ${Object.entries(columns).map(([key, label]) => {
+      const path = sheet.system + '.' + key;
+      const value = sheet[sheet.system][key];
+      if (path === 'insane.version') {
+        const versions = { '基本ルールブック': '基本ルールブック', '新書版': '新書版' };
+        return `<label class="field"><span>${h(label)}</span><select data-field="${path}">${options(versions, value || '基本ルールブック')}</select></label>`;
+      }
+      return key === 'introduction' ? area(path, label, value, 3) : field(path, label, value, numeric ? 'number' : 'text');
+    }).join('')}
+    </div></section>`;
+}
+
+function extraSection(section) {
+  return (section.fields ? extraFields(section.title, section.fields) : '') + Object.entries(section.tables)
+    .map(([key, { title, columns }]) => table(sheet.system + '.' + key, title, columns, sheet[sheet.system][key])).join('');
 }
 
 function emoSkillPanel() {
@@ -250,7 +292,7 @@ function shinobiScenarioPanel() {
 function notesPanel() {
   return `<section class="panel"><h3>記録</h3><div class="grid grid-2">
     ${area('background', '背景・通過シナリオ', sheet.background)}${area('memo', 'メモ', sheet.memo)}
-    ${area('privateMemo', sheet.system === 'shinobigami' ? '秘密・秘匿メモ' : '秘匿メモ（PC内のみ）', sheet.privateMemo)}
+    ${area('privateMemo', ['shinobigami', 'insane'].includes(sheet.system) ? '秘密・秘匿メモ（PC内のみ）' : '秘匿メモ（PC内のみ）', sheet.privateMemo)}
     ${area('palette', '追加チャットパレット', sheet.palette)}
   </div></section>`;
 }
@@ -260,7 +302,7 @@ function renderMain() {
     main.innerHTML = `<section class="empty"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span>
       <h2>${loadError ? 'ライブラリーを開けません' : sheets.length ? '探索者を選択' : '探索者をこのPCに保管'}</h2>
       <p>${h(loadError || (sheets.length ? '一覧から探索者を選ぶと、キャラクターシートを開けます。'
-        : 'クトゥルフ神話TRPGの6版・7版、エモクロアTRPG、シノビガミのキャラクターシートを取り込み・編集できます。'))}</p>
+        : 'クトゥルフ神話TRPGやエモクロアなどのキャラクターシートを取り込み・編集できます。'))}</p>
       <div class="actions">${button('import', '既存シートを取り込む', 'primary')}${button('new', '空のシートを作る')}</div></section>`;
     return;
   }
@@ -282,7 +324,7 @@ function renderMain() {
     </section>
     <nav class="tabs" aria-label="シートの項目" role="tablist">${Object.entries(sheetTabs()).map(([key, label]) =>
       button('tab', label, '', `role="tab" aria-selected="${tab === key}" aria-controls="editor" data-tab="${key}"`)).join('')}</nav>
-    <div id="editor" role="tabpanel" aria-label="${sheetTabs()[tab]}">${panels[tab]()}</div>
+    <div id="editor" role="tabpanel" aria-label="${sheetTabs()[tab]}">${extraGame()?.sections[tab] ? extraSection(extraGame().sections[tab]) : panels[tab]()}</div>
     <div class="edit-foot"><span id="save-state"></span>
     ${sheet.id ? button('duplicate', '複製', 'quiet') + button('download-one', 'シートをダウンロード', 'quiet') + button('delete', '削除', 'quiet danger') : ''}</div>`;
   renderSaved();
@@ -335,16 +377,56 @@ function showDialog(title, markup, buttons = '') {
 function showImport() {
   preview = [];
   showDialog('キャラクターシートを取り込む', `
+    <div class="actions">${button('import-iachara', 'いあきゃらから一括取り込み')}${button('import-charash', 'キャラッシュから一括取り込み')}</div>
     <label class="field"><span>公開シートURL</span><input id="import-url" type="url" placeholder="https://…"></label>
-    <label class="field"><span>TXT・JSON・キャラッシュZIP・バックアップ</span><input id="import-file" type="file" class="file" multiple accept=".txt,.json,.js,.zip"></label>
+    <label class="field"><span>シートファイル・駒JSON・バックアップ</span><input id="import-file" type="file" class="file" multiple accept=".txt,.json,.js,.zip"></label>
+    <p class="help">キャラッシュは公開URL・JSON・ZIPに対応します。エモクロアはTXTも取り込めます。</p>
     <label class="field"><span>出力テキストまたは駒JSON</span><textarea id="import-text" rows="5" placeholder="サイトでコピーした出力を貼り付け"></textarea></label>
     <label class="field"><span>出力データからシステムを判別できない場合</span><select id="import-edition">${options(ruleOptions, '6')}</select></label>
     <div id="dialog-result" class="result" aria-live="polite"></div>`,
   button('preview-import', '内容を読み込む', 'primary') + button('finish-import', 'ライブラリーに追加', 'secondary', 'hidden'));
 }
 
+const bulkSiteNames = { iachara: 'いあきゃら', charash: 'キャラッシュ' };
+function showBulkImport(site) {
+  const name = bulkSiteNames[site];
+  const systems = site === 'charash' ? 'エモクロア、ガイアケア、クトゥルフ6版・7版、10_st（ロスト）のシートが対象です。' : '6版・7版の自分のシートが対象です。';
+  const title = site === 'iachara' ? 'いあきゃらのマイページから一括取り込み' : name + 'から一括取り込み';
+  showDialog(title, `
+    <p>ログイン用ブラウザーで${name}にログインします。キャラ一覧が表示されたら、そのブラウザーを終了して「キャラ一覧を読み込む」を押してください。</p>
+    <p class="help">${systems} 登録済みのシートはスキップします。</p>
+    <div class="actions">${button('open-' + site + '-import', 'ログイン用ブラウザーを開く')}${button('preview-' + site + '-import', 'キャラ一覧を読み込む', 'primary')}</div>
+    <div id="dialog-result" class="result" aria-live="polite"></div>`,
+  button('import', '取り込みに戻る', 'quiet') + button('finish-' + site + '-import', 'ライブラリーに追加', 'primary', 'hidden'));
+}
+
+async function previewBulkImport(site) {
+  const complete = content.querySelector(`[data-action="finish-${site}-import"]`);
+  complete.hidden = true;
+  setResult(bulkSiteNames[site] + 'のキャラ一覧を読み込んでいます…');
+  const { sheets: candidates, skipped, failed, characters } = await request(`import/${site}/preview`, 'POST', {});
+  const summary = [`追加予定 ${candidates.length}件`, `登録済み ${skipped}件`];
+  if (characters != null) summary.unshift(`キャラクター一覧 ${characters}人`);
+  if (failed) summary.push(site === 'charash' ? `対象のシートを取得できなかったキャラクター ${failed}人` : `読み込めなかったシート ${failed}件`);
+  const counts = new Map();
+  if (site === 'charash') for (const row of candidates) {
+    const rule = ruleName(row);
+    counts.set(rule, (counts.get(rule) ?? 0) + 1);
+  }
+  const names = candidates.slice(0, 20).map(row => site === 'charash'
+    ? `${row.name}  ·  ${ruleName(row)}`
+    : `${row.name}  ·  ${row.edition}版  ·  技能 ${row.skills}件`);
+  if (candidates.length > 20) names.push(`ほか ${candidates.length - 20}件`);
+  const breakdown = [...counts].map(([rule, count]) => `${rule} ${count}件`).join('  ·  ');
+  setResult([summary.join('  ·  '), breakdown, ...names].filter(Boolean).join('\n'), failed > 0);
+  complete.hidden = !candidates.length;
+}
+
 function download(name, value) {
-  const blob = new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json;charset=utf-8' });
+  downloadBlob(name, new Blob([JSON.stringify(value, null, 2) + '\n'], { type: 'application/json;charset=utf-8' }));
+}
+
+function downloadBlob(name, blob) {
   const link = document.createElement('a');
   link.href = URL.createObjectURL(blob);
   link.download = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
@@ -362,6 +444,69 @@ function setResult(text, error = false) {
 }
 
 const keyboardModifier = navigator.platform.startsWith('Mac') ? '⌘' : 'Ctrl+';
+const quitBrowserShortcut = keyboardModifier === '⌘' ? '⌘Q' : 'Alt+F4';
+
+function showCharashBatchExport() {
+  charashBatchZip = '';
+  const candidates = sheets.filter(row => row.system === 'coc' || row.system == null).sort((a, b) => a.name.localeCompare(b.name, 'ja'));
+  showDialog('キャラッシュへ一括出力', candidates.length ? `
+    <fieldset id="charash-batch-fields" class="batch-fields">
+      <label class="field"><span>保存済みのクトゥルフ6版・7版</span><input id="charash-batch-search" type="search" placeholder="探索者名で検索"></label>
+      <label class="option-line"><input id="charash-batch-all" type="checkbox">表示中のシートをすべて選択</label>
+      <div class="batch-sheet-list">${candidates.map(row => `<label class="batch-sheet-row">
+        <input type="checkbox" data-charash-sheet value="${h(row.id)}"${row.id === sheet?.id ? ' checked' : ''}>
+        <span>${h(row.name)}</span><small>${row.edition === 7 ? '7版' : '6版'}</small></label>`).join('')}</div>
+      <label class="option-line"><input id="charash-batch-memo" type="checkbox">背景・メモも出力する</label>
+    </fieldset>
+    <p id="charash-batch-count" class="help" aria-live="polite"></p>
+    <div id="dialog-result" class="result" aria-live="polite"></div>`
+    : '<p>保存済みのクトゥルフ6版・7版のシートがありません。</p>', candidates.length
+    ? button('charash-batch-zip', '取り込み用ZIPを保存', 'secondary', 'hidden') + button('charash-batch-send', '確認画面に送る', 'primary') : '');
+  if (candidates.length) updateCharashBatchSelection();
+}
+
+function updateCharashBatchSelection() {
+  const query = content.querySelector('#charash-batch-search').value.trim().normalize('NFKC').toLocaleLowerCase();
+  const choices = [...content.querySelectorAll('[data-charash-sheet]')];
+  for (const choice of choices) {
+    const row = choice.closest('label');
+    row.hidden = !row.textContent.normalize('NFKC').toLocaleLowerCase().includes(query);
+  }
+  const visible = choices.filter(choice => !choice.closest('label').hidden);
+  const selected = choices.filter(choice => choice.checked).length;
+  const selectAll = content.querySelector('#charash-batch-all');
+  selectAll.checked = visible.length > 0 && visible.every(choice => choice.checked);
+  selectAll.indeterminate = !selectAll.checked && visible.some(choice => choice.checked);
+  selectAll.disabled = !visible.length;
+  content.querySelector('#charash-batch-count').textContent = `${selected}件を選択（1回につき${charashFileLimit}件まで）`;
+  content.querySelector('[data-action="charash-batch-send"]').disabled = !selected || selected > charashFileLimit;
+}
+
+async function sendCharashBatch() {
+  const fields = content.querySelector('#charash-batch-fields');
+  const ids = [...fields.querySelectorAll('[data-charash-sheet]:checked')].map(input => input.value);
+  if (!ids.length || ids.length > charashFileLimit) throw new Error(`出力するシートを1〜${charashFileLimit}件選んでください。`);
+  const zipButton = content.querySelector('[data-action="charash-batch-zip"]');
+  charashBatchZip = '';
+  zipButton.hidden = true;
+  fields.disabled = true;
+  setResult('キャラッシュの確認画面を開いています…');
+  try {
+    const result = await request('export/charash/open', 'POST', { ids, includeMemo: fields.querySelector('#charash-batch-memo').checked });
+    if (result.login) {
+      setResult(`キャラッシュにログインし、一覧が表示されたらログイン用ブラウザーを終了（${quitBrowserShortcut}）して、もう一度「確認画面に送る」を押してください。`);
+    } else if (result.manual) {
+      charashBatchZip = result.zip;
+      zipButton.hidden = !charashBatchZip;
+      setResult('既定のブラウザーでキャラッシュを開きました。取り込み用ZIPを保存し、キャラッシュのインポートで選んでください。');
+    } else {
+      setResult(`取り込み可能 ${result.ready} / ${result.total} 件、エラー ${result.failed} 件。キャラッシュの確認画面で取り込み先と内容を確認できます。`, result.failed > 0 || !result.ready);
+    }
+  } finally {
+    fields.disabled = false;
+  }
+}
+
 const exportHelp = {
   ccfolia: `駒をコピーし、ココフォリアのルームで盤面をクリックして ${keyboardModifier}V で貼り付けます。`,
   hokanjo: '連携ブラウザーで新規作成フォームに入力します。入力内容と公開範囲を確認し、保管所で「新規保存」してください。',
@@ -369,26 +514,32 @@ const exportHelp = {
   charaeno: '連携ブラウザーでログインします。新規作成画面に自動反映されなかった場合は、ここで「編集画面に反映」を押します。内容を確認し、Charaenoで保存してください。',
   charash: 'キャラッシュ用JSONを保存します。キャラッシュにログインしたら、キャラクター一覧の歯車から「インポート」を開き、保存したファイルを選んでください。',
   shinobi: 'キャラクターシート倉庫の新規作成フォームに入力します。連携ブラウザーで内容と公開範囲を確認し、秘匿項目を含める場合は秘匿情報閲覧パスを設定して「登録」を押してください。',
+  insane: 'キャラクターシート倉庫の新規作成フォームに入力します。秘密・狂気・秘匿特技はPC内に残ります。',
+  dx3: 'キャラクターシート倉庫の新規作成フォームに入力します。倉庫側の自動計算結果はフォームで確認してください。',
 };
 
 function showExport() {
   const piece = destination === 'ccfolia';
   const file = destination === 'charash';
+  const direct = file && sheet.system === 'coc';
   const ninja = destination === 'shinobi';
+  const warehouse = destination === 'insane' || destination === 'dx3';
   const canUpdate = file && !!charashToken(sheet.source.url);
   showDialog('キャラクターシートを出力', `<div class="export-destinations" aria-label="出力先">${Object.entries(destinations[sheet.system]).map(([key, label]) =>
     button('destination', label, 'secondary', `data-site="${key}" aria-pressed="${key === destination}"`)).join('')}</div>
-    <p class="help">${h(exportHelp[destination])}</p>
+    <p class="help">${h(direct ? '既定のブラウザーで、キャラッシュのインポート確認画面にシートを反映します。' : exportHelp[destination])}</p>
     ${!piece && !ninja ? '<p class="help">数値の計算や項目は出力先の仕様に従います。立ち絵と秘匿メモはPC内に保存されます。</p>' : ''}
     <label class="option-line"><input type="checkbox" id="include-memo" ${includeMemo ? 'checked' : ''}>背景・メモも出力する</label>
     ${ninja ? `<label class="option-line"><input type="checkbox" id="include-secrets" ${includeSecrets ? 'checked' : ''}>秘匿特技・秘匿忍法・秘密・奥義・忍具を含める</label>` : ''}
-    ${canUpdate ? `<label class="option-line"><input type="checkbox" id="charash-update" ${updateCharash ? 'checked' : ''}>参照URLの既存シートを更新するJSONを作る</label>` : ''}
+    ${canUpdate ? `<label class="option-line"><input type="checkbox" id="charash-update" ${updateCharash ? 'checked' : ''}>参照URLの既存キャラクターを更新先にする</label>` : ''}
     ${file ? '<a href="https://charash.jp/" target="_blank" rel="noopener noreferrer">キャラッシュを開く ↗</a>' : ''}
     <div id="dialog-result" class="result" aria-live="polite"></div>
     ${piece ? '<label class="field"><span>駒データ</span><textarea id="piece-json" rows="7" readonly></textarea></label>' : ''}`,
   piece ? button('piece-file', 'JSONを保存') + button('piece-copy', '駒をコピー', 'primary')
-    : file ? button('charash-file', 'キャラッシュ用JSONを保存', 'primary')
-      : (ninja ? button('shinobi-file', '倉庫形式JSONを保存') : destination === 'hokanjo' ? '' : button('export-apply', '編集画面に反映'))
+    : file ? button('charash-file', 'キャラッシュ用JSONを保存', direct ? 'secondary' : 'primary')
+      + (direct ? button('charash-batch', '複数シートを選ぶ') + button('export-open', 'キャラッシュに直接出力', 'primary') : '')
+      : (ninja ? button('shinobi-file', '倉庫形式JSONを保存') : warehouse ? button('extra-warehouse-file', '倉庫形式JSONを保存') :
+        destination === 'hokanjo' ? '' : button('export-apply', '編集画面に反映'))
         + button('export-open', '連携ブラウザーを開く', 'primary'));
   renderPiece();
 }
@@ -452,6 +603,10 @@ async function previewImport() {
   const names = preview.slice(0, 20).map(row => {
     const game = row.system === 'coc' ? row.edition + '版' : ruleName(row);
     const details = row.system === 'shinobigami' ? `習得特技 ${row.shinobigami.learned.length}件` :
+      row.system === 'insane' ? `特技 ${row.insane.talents.length}件・アビリティ ${row.insane.powers.length}件` :
+      row.system === 'dx3' ? `技能 ${row.dx3.talents.length}件・エフェクト ${row.dx3.powers.length}件` :
+      row.system === 'gaiacare' ? `技能 ${row.gaiacare.talents.length}件` :
+      row.system === '10_st' ? `武器 ${row['10_st'].weapons.length}件` :
       `技能 ${row.system === 'emoklore' ? row.skills.filter(skill => skill.level).length : row.skills.length}件`;
     return `${row.name}  ·  ${game}  ·  ${details}`;
   });
@@ -462,10 +617,27 @@ async function previewImport() {
 async function siteExport(action) {
   const value = normalizeDraft();
   if (destination !== 'shinobi' || !includeSecrets) delete value.privateMemo;
-  delete value.source.original;
+  if (destination !== 'charash') delete value.source.original;
   delete value.portrait;
   setResult('連携ブラウザーを確認しています…');
-  const result = await request(`export/${destination}/${action}`, 'POST', { sheet: value, includeMemo, includeSecrets });
+  const result = await request(`export/${destination}/${action}`, 'POST', { sheet: value, includeMemo, includeSecrets, updateCharash });
+  if (result.manual) {
+    setResult(destination === 'charash'
+      ? '既定のブラウザーでキャラッシュを開きました。このブラウザーでは「キャラッシュ用JSONを保存」を使い、サイトのインポートでファイルを選んでください。'
+      : '既定のブラウザーで出力先を開きました。このブラウザーではフォームへの自動反映はできません。');
+    return;
+  }
+  if (destination === 'charash') {
+    setResult(result.login
+      ? `キャラッシュにログインし、一覧が表示されたらログイン用ブラウザーを終了（${quitBrowserShortcut}）して、もう一度「キャラッシュに直接出力」を押してください。`
+      : result.ready ? 'キャラッシュのインポート確認画面に反映しました。ブラウザーで取り込み先と内容を確認できます。'
+        : 'キャラッシュのインポート確認画面で詳細を確認してください。', !result.login && !result.ready);
+    return;
+  }
+  if (result.unmatchedSkills) {
+    setResult(`編集画面に反映しました。倉庫の特技表で見つからなかった特技が${result.unmatchedSkills}件あります。連携ブラウザーで確認してください。`);
+    return;
+  }
   setResult(result.applied ? '編集画面に反映しました。連携ブラウザーで内容を確認して保存してください。'
     : destination === 'iachara' ? `${sheet.edition}版の新規編集画面を開いたら「編集画面に反映」を押してください。`
       : 'Charaenoにログインしたら「編集画面に反映」を押してください。');
@@ -576,12 +748,32 @@ async function perform(target) {
     case 'download-one': download(sheet.name + '.archive.json', backup([normalizeDraft()])); break;
     case 'import': showImport(); break;
     case 'preview-import': await previewImport(); break;
-    case 'finish-import': {
-      if (!preview.length) return;
-      const items = await request('import/save', 'POST', { sheets: preview });
+    case 'import-iachara': showBulkImport('iachara'); break;
+    case 'import-charash': showBulkImport('charash'); break;
+    case 'open-iachara-import':
+    case 'open-charash-import': {
+      const importSite = action === 'open-charash-import' ? 'charash' : 'iachara';
+      content.querySelector(`[data-action="finish-${importSite}-import"]`).hidden = true;
+      setResult('連携ブラウザーを開いています…');
+      const { manual, login } = await request(`import/${importSite}/open`, 'POST', {});
+      setResult(manual
+        ? '既定のブラウザーでサイトを開きました。このブラウザーでは自動で読み込めないため、サイトから書き出したファイルを取り込んでください。'
+        : login
+          ? `キャラ一覧が表示されたら、ログイン用ブラウザーを終了（${quitBrowserShortcut}）し、このアプリで「キャラ一覧を読み込む」を押してください。`
+          : '連携ブラウザーにキャラ一覧が表示されたら、読み込みを開始してください。');
+      break;
+    }
+    case 'preview-iachara-import': await previewBulkImport('iachara'); break;
+    case 'preview-charash-import': await previewBulkImport('charash'); break;
+    case 'finish-import':
+    case 'finish-iachara-import':
+    case 'finish-charash-import': {
+      const items = action === 'finish-import'
+        ? await request('import/save', 'POST', { sheets: preview })
+        : await request(`import/${action === 'finish-charash-import' ? 'charash' : 'iachara'}/save`, 'POST', {});
       sheets.push(...items);
       if (dirty) renderLibrary();
-      else selectSheet(items[0]);
+      else if (items.length) selectSheet(items[0]);
       dialog.close();
       notify(`${items.length}件の探索者を追加しました。`);
       break;
@@ -597,8 +789,14 @@ async function perform(target) {
     case 'destination': destination = site; showExport(); break;
     case 'export-open': await siteExport('open'); break;
     case 'export-apply': await siteExport('apply'); break;
-    case 'charash-file': download(sheet.name + '.charash.json', toCharash(normalize(sheet), includeMemo, updateCharash)); break;
+    case 'charash-batch': showCharashBatchExport(); break;
+    case 'charash-batch-send': await sendCharashBatch(); break;
+    case 'charash-batch-zip':
+      if (charashBatchZip) downloadBlob('キャラッシュ一括取り込み.zip', new Blob([Uint8Array.from(atob(charashBatchZip), char => char.charCodeAt(0))], { type: 'application/zip' }));
+      break;
+    case 'charash-file': download(sheet.name + '.charash.json', toCharash(normalizeDraft(), includeMemo, updateCharash)); break;
     case 'shinobi-file': download(sheet.name + '.shinobigami.json', toShinobi(normalize(sheet), includeMemo, includeSecrets)); break;
+    case 'extra-warehouse-file': download(sheet.name + '.' + sheet.system + '.json', toExtraWarehouse(normalize(sheet), includeMemo)); break;
     case 'piece-file': download(sheet.name + '.ccfolia.json', ccfolia(normalize(sheet), includeMemo)); break;
     case 'piece-copy': {
       const field = document.querySelector('#piece-json');
@@ -626,6 +824,17 @@ document.addEventListener('input', event => {
   if (target.id === 'include-memo') { includeMemo = target.checked; renderPiece(); return; }
   if (target.id === 'include-secrets') { includeSecrets = target.checked; return; }
   if (target.id === 'charash-update') { updateCharash = target.checked; return; }
+  if (target.id === 'charash-batch-search') { updateCharashBatchSelection(); return; }
+  if (target.id === 'charash-batch-all' || target.id === 'charash-batch-memo' || target.hasAttribute('data-charash-sheet')) {
+    if (target.id === 'charash-batch-all') {
+      for (const choice of content.querySelectorAll('.batch-sheet-row:not([hidden]) input')) choice.checked = target.checked;
+    }
+    charashBatchZip = '';
+    content.querySelector('[data-action="charash-batch-zip"]').hidden = true;
+    updateCharashBatchSelection();
+    setResult('');
+    return;
+  }
   if (target.id === 'acquired-only') { acquiredOnly = target.checked; renderMain(); return; }
   if (target.dataset.gameToggle) {
     const kind = target.dataset.gameToggle;
@@ -646,7 +855,7 @@ document.addEventListener('input', event => {
   const keys = target.dataset.field.split('.');
   const key = keys.pop();
   const parent = keys.reduce((object, part) => object[part], sheet);
-  parent[key] = target.type === 'checkbox' ? (key === 'consumed' ? target.checked : target.checked ? '1' : '')
+  parent[key] = target.type === 'checkbox' ? (key === 'consumed' && keys[0] === 'emoklore' ? target.checked : target.checked ? '1' : '')
     : target.type === 'number' ? number(target.value) : key === 'edition' ? Number(target.value) : target.value;
   if (keys[0] === 'skills' && key === 'ability' && sheet.system === 'emoklore') parent.abilityAuto = false;
   dirty = true;

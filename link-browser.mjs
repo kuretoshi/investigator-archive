@@ -1,0 +1,127 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { access, mkdir } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+import { chromium } from 'playwright-core';
+
+const linkBrowsers = {
+  chrome: 'Google Chrome',
+  msedge: 'Microsoft Edge',
+  firefox: 'Firefox',
+  brave: 'Brave',
+  vivaldi: 'Vivaldi',
+  chromium: 'Chromium',
+};
+
+const macExecutables = {
+  'google chrome': ['chrome', 'Google Chrome'],
+  'microsoft edge': ['msedge', 'Microsoft Edge'],
+  firefox: ['firefox', 'firefox'],
+  'brave browser': ['brave', 'Brave Browser'],
+  vivaldi: ['vivaldi', 'Vivaldi'],
+  chromium: ['chromium', 'Chromium'],
+};
+
+const windowsBrowsers = {
+  'chrome.exe': 'chrome', 'msedge.exe': 'msedge', 'firefox.exe': 'firefox',
+  'brave.exe': 'brave', 'vivaldi.exe': 'vivaldi',
+};
+
+export function identifyBrowser({ name, path } = {}) {
+  if (!path) return { name };
+  if (process.platform === 'darwin') {
+    const bundle = path.match(/^.*?\.app(?=\/|$)/i)?.[0];
+    const key = bundle && basename(bundle, '.app').toLowerCase();
+    const recognized = Object.hasOwn(macExecutables, key) && macExecutables[key];
+    if (!recognized) return { name };
+    const [id, binary] = recognized;
+    return { id, name, path: join(bundle, 'Contents', 'MacOS', binary) };
+  }
+  const executable = basename(path).toLowerCase();
+  const id = executable === 'chrome.exe' && /chromium/i.test(path)
+    ? 'chromium'
+    : Object.hasOwn(windowsBrowsers, executable) && windowsBrowsers[executable];
+  return { id, name, path };
+}
+
+const locations = {
+  firefox: ['Firefox', 'firefox', 'Mozilla Firefox/firefox.exe'],
+  brave: ['Brave Browser', 'Brave Browser', 'BraveSoftware/Brave-Browser/Application/brave.exe'],
+  vivaldi: ['Vivaldi', 'Vivaldi', 'Vivaldi/Application/vivaldi.exe'],
+  chromium: ['Chromium', 'Chromium', 'Chromium/Application/chrome.exe'],
+};
+
+async function findExecutable(browser) {
+  const [bundle, executable, windowsPath] = locations[browser];
+  const paths = process.platform === 'darwin'
+    ? ['/Applications', join(homedir(), 'Applications')].map(root => join(root, bundle + '.app', 'Contents', 'MacOS', executable))
+    : [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+      .filter(Boolean).map(root => join(root, windowsPath));
+  for (const path of paths) {
+    try {
+      await access(path);
+      return path;
+    } catch { /* Check the next installation location. */ }
+  }
+  throw new Error(`${linkBrowsers[browser]}が見つかりません。インストールするか、別の連携ブラウザーを選んでください。`);
+}
+
+async function launchSingle(browser, options, profile, path) {
+  if (browser === 'firefox') {
+    const executablePath = path ?? await findExecutable(browser);
+    const { default: puppeteer } = await import('puppeteer-core');
+    const instance = await puppeteer.launch({
+      browser: 'firefox', executablePath, userDataDir: profile,
+      headless: options.headless, timeout: options.timeout, defaultViewport: null,
+    });
+    return { instance, firefox: true };
+  }
+  const executable = path ? { executablePath: path } : Object.hasOwn(locations, browser)
+    ? { executablePath: await findExecutable(browser) }
+    : { channel: browser };
+  const settings = { ...options, ...executable, args: ['--no-first-run', '--no-default-browser-check'] };
+  try {
+    const instance = await (profile ? chromium.launchPersistentContext(profile, settings) : chromium.launch(settings));
+    return { instance, firefox: false };
+  } catch (error) {
+    if (!/executable|distribution|channel/i.test(error.message)) throw error;
+    throw new Error(`${linkBrowsers[browser]}が見つかりません。インストールするか、別の連携ブラウザーを選んでください。`);
+  }
+}
+
+function profileFor(choice, profile) {
+  const legacy = process.platform === 'win32' ? 'msedge' : 'chrome';
+  return profile && (choice.id === legacy ? profile : profile + '-' + choice.id);
+}
+
+export async function openLoginBrowser(choice, profile, url) {
+  const directory = profileFor(choice, profile);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const args = choice.id === 'firefox'
+    ? ['--foreground', '--no-remote', '--new-instance', '--profile', directory, '--url', url]
+    : ['--user-data-dir=' + directory, '--new-window', '--no-first-run', '--no-default-browser-check', url];
+  // Sign-in runs in a regular browser process using the same dedicated profile.
+  const child = spawn(choice.path, args, { detached: true, stdio: 'ignore' });
+  await once(child, 'spawn');
+  child.unref();
+  return child;
+}
+
+export async function launchBrowser(choice, options, profile) {
+  if (typeof choice === 'object') {
+    if (!choice.id) throw new Error('既定のブラウザーは自動連携に対応していません。公開URL、TXT、JSONからの取り込みを利用できます。');
+    return launchSingle(choice.id, options, profileFor(choice, profile), choice.path);
+  }
+  if (choice !== 'auto') return launchSingle(choice, options, profile && profile + '-' + choice);
+  const candidates = process.platform === 'win32' ? ['msedge', 'chrome', 'firefox'] : ['chrome', 'msedge', 'firefox'];
+  for (const browser of candidates) {
+    try {
+      // Keep the original Chromium profile for the automatic setting.
+      return await launchSingle(browser, options, profile && (browser === 'firefox' ? profile + '-auto-firefox' : profile));
+    } catch (error) {
+      if (!error.message.includes('が見つかりません。')) throw error;
+    }
+  }
+  throw new Error('Chrome、Edge、Firefoxのいずれかをインストールしてください。');
+}

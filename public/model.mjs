@@ -1,9 +1,9 @@
-import { cellId, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
+import { cellId, emoAbilities, emoMarkers, emoSkillDefaults, emoTarget, emoVitals, emotions, extraGames, gameNames, shinobiBackgrounds, shinobiCategories, shinobiFields, shinobiMatrix, shinobiNinpo, shinobiOugi, shinobiRelations, shinobiScenario, shinobiTarget, shinobiTools } from './game-rules.mjs';
 
 export const abilities = ['STR', 'CON', 'POW', 'DEX', 'APP', 'SIZ', 'INT', 'EDU'];
 export const statusNames = ['HP', 'MP', 'SAN', '幸運'];
 export const categories = ['戦闘', '探索', '行動', '交渉', '知識', 'その他'];
-export const sources = { local: 'ローカル作成', iachara: 'いあきゃら', hokanjo: 'キャラクター保管所', charaeno: 'Charaeno', charash: 'キャラッシュ', shinobi: 'キャラクターシート倉庫', ccfolia: 'ココフォリア' };
+export const sources = { local: 'ローカル作成', iachara: 'いあきゃら', hokanjo: 'キャラクター保管所', charaeno: 'Charaeno', charash: 'キャラッシュ', shinobi: 'キャラクターシート倉庫', insane: 'キャラクターシート倉庫', dx3: 'キャラクターシート倉庫', ytsheet: 'ゆとシートⅡ', ccfolia: 'ココフォリア' };
 export const list = value => Array.isArray(value) ? value : [];
 export const string = value => ['string', 'number'].includes(typeof value) ? String(value) : '';
 export function number(value) {
@@ -21,20 +21,33 @@ export const webUrl = value => {
 };
 export const imageUrl = value => /^data:image\/(?:png|jpeg|webp|gif);base64,[a-z0-9+/=]+$/i.test(string(value)) ? value : webUrl(value);
 export const skillKey = value => string(value).normalize('NFKC').replace(/[\s／/]/g, '').replace(/\(\)$/, '').replace(/^(?:組み付[きく]|組みつき)$/, '組み付き').replace(/^こぶし(?:\(パンチ\))?$/, 'こぶし');
+export const nameParts = name => string(name).match(/^(.*?)\s*[（(]([^()（）]*)[）)]$/u)?.slice(1) ?? [string(name), ''];
+
+export function allocateSkill(skill, defaultBase = null) {
+  const base = number(skill.base) ?? number(defaultBase) ?? 0;
+  const occupation = number(skill.occupation) ?? 0;
+  const interest = number(skill.interest) ?? 0;
+  const growth = number(skill.growth) ?? 0;
+  const other = number(skill.value) == null ? number(skill.other) ?? 0 : number(skill.value) - base - occupation - interest - growth;
+  return { base, occupation, interest, growth, other };
+}
 
 export function statusFor(system) {
+  if (Object.hasOwn(extraGames, system)) return extraGames[system].status;
   if (system === 'emoklore') return ['HP', 'MP', '共鳴'];
   if (system === 'shinobigami') return ['生命力', '追加生命力', 'プロット'];
   return statusNames;
 }
 
 export function blank(rule = 6) {
-  const system = rule === 'emoklore' || rule === 'shinobigami' ? rule : 'coc';
+  const system = Object.hasOwn(gameNames, rule) ? rule : 'coc';
+  const extra = Object.hasOwn(extraGames, system) ? extraGames[system] : null;
+  const scores = extra ? Object.keys(extra.abilities) : system === 'emoklore' ? Object.keys(emoAbilities) : system === 'coc' ? abilities : [];
   const sheet = {
     system, edition: system === 'coc' ? (Number(rule) === 7 ? 7 : 6) : null, name: '', reading: '', occupation: '', age: '', sex: '', birthplace: '', residence: '',
     height: '', weight: '', hair: '', eyes: '', skin: '',
     tags: [], favorite: false, state: 'active', portrait: '', source: { kind: 'local', url: '' },
-    abilities: Object.fromEntries((system === 'emoklore' ? Object.keys(emoAbilities) : system === 'coc' ? abilities : []).map(key => [key, null])),
+    abilities: Object.fromEntries(scores.map(key => [key, null])),
     status: Object.fromEntries(statusFor(system).map(key => [key, { value: null, max: null }])),
     damageBonus: '', build: null, move: null, idea: null, knowledge: null,
     skills: [], weapons: [], possessions: [],
@@ -52,6 +65,14 @@ export function blank(rule = 6) {
       ninpo: [], ougi: [], backgrounds: [], relations: [], tools: [{ name: '兵糧丸', count: '', detail: '' }, { name: '神通丸', count: '', detail: '' }, { name: '遁甲符', count: '', detail: '' }],
     };
   }
+  if (extra) {
+    sheet[system] = {};
+    readExtraFields(sheet[system], extra, {});
+    if (system === 'insane') {
+      sheet.status.生命力 = { value: 6, max: 6 };
+      sheet.status.正気度 = { value: 6, max: 6 };
+    }
+  }
   return sheet;
 }
 
@@ -59,7 +80,7 @@ const skillFields = ['base', 'occupation', 'interest', 'growth', 'other'];
 export const pointTotal = skill => skillFields.reduce((total, key) => total + (number(skill[key]) ?? 0), 0);
 
 export function normalize(input = {}) {
-  const sheet = blank(input.system === 'emoklore' || input.system === 'shinobigami' ? input.system : input.edition);
+  const sheet = blank(input.system !== 'coc' && Object.hasOwn(gameNames, input.system) ? input.system : input.edition);
   for (const key of ['name', 'reading', 'occupation', 'age', 'sex', 'birthplace', 'residence', 'height', 'weight', 'hair', 'eyes', 'skin', 'damageBonus', 'background', 'money', 'memo', 'privateMemo', 'palette']) sheet[key] = string(input[key]);
   sheet.name = sheet.name.trim();
   sheet.portrait = imageUrl(input.portrait);
@@ -81,7 +102,9 @@ export function normalize(input = {}) {
     value: number(s?.value), ...Object.fromEntries(skillFields.map(key => [key, number(s?.[key])])),
   })).filter(s => s.name);
   sheet.weapons = rows(input.weapons, ['name', 'value', 'damage', 'range', 'attacks', 'ammo', 'hp', 'malfunction', 'detail']);
-  sheet.possessions = rows(input.possessions, sheet.system === 'emoklore' ? ['name', 'count', 'price', 'detail', 'scope'] : ['name', 'count', 'price', 'detail']);
+  const itemFields = ['name', 'count', 'price', 'detail'];
+  if (sheet.system === 'emoklore' || sheet.system === 'coc') itemFields.push('scope');
+  sheet.possessions = rows(input.possessions, itemFields);
   if (sheet.system === 'emoklore') {
     const game = input.emoklore || {};
     sheet.skills = list(input.skills).map(row => ({
@@ -113,7 +136,22 @@ export function normalize(input = {}) {
       tools: game.tools ? rows(game.tools, Object.keys(shinobiTools)) : sheet.shinobigami.tools,
     });
   }
+  if (Object.hasOwn(extraGames, sheet.system)) readExtraFields(sheet[sheet.system], extraGames[sheet.system], input[sheet.system] ?? {});
   return sheet;
+}
+
+function readExtraFields(data, config, input) {
+  const fields = { ...config.profile, ...config.derived };
+  for (const section of Object.values(config.sections)) {
+    Object.assign(fields, section.fields);
+    for (const [key, { columns }] of Object.entries(section.tables)) {
+      const keys = Object.keys(columns);
+      if (config === extraGames.insane && key === 'talents') keys.push('cell');
+      data[key] = rows(input[key], keys);
+    }
+  }
+  for (const key of Object.keys(fields)) data[key] = string(input[key]);
+  if (config === extraGames.insane) data.gaps = Object.fromEntries([...'abcdef'].map(key => [key, input.gaps?.[key] === '1' ? '1' : null]));
 }
 
 const whole = value => Math.max(0, Math.trunc(number(value) ?? 0));
@@ -129,6 +167,13 @@ export function sharedMemo(sheet, include) {
 export function ccfolia(sheet, includeMemo = false) {
   if (sheet.system === 'emoklore') return emoPiece(sheet, includeMemo);
   if (sheet.system === 'shinobigami') return shinobiPiece(sheet, includeMemo);
+  if (sheet.system === 'insane') return insanePiece(sheet, includeMemo);
+  if (sheet.system === 'dx3') return dx3Piece(sheet, includeMemo);
+  if (sheet.system === 'gaiacare' || sheet.system === '10_st') {
+    const definitions = extraGames[sheet.system].abilities;
+    const params = Object.entries(definitions).flatMap(([key, label]) => sheet.abilities[key] == null ? [] : [{ label, value: String(sheet.abilities[key]) }]);
+    return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: 0, status: gameStatus(sheet, {}), params, commands: [] });
+  }
   const command = sheet.edition === 7 ? 'CC' : 'CCB';
   const roll = (value, name) => value == null ? '' : `${command}<=${value} ${name.replace(/[\r\n]/g, ' ')}`;
   const status = statusNames.flatMap(label => {
@@ -200,6 +245,46 @@ function shinobiPiece(sheet, includeMemo) {
   status.find(row => row.label === 'プロット').max = sheet.status.プロット.max ?? 7;
   const memo = includeMemo ? [data.subclan || data.clan, data.rank, data.mission, sharedMemo(sheet, true)].filter(Boolean).join('\n') : '';
   return piece(sheet, { memo, initiative: sheet.status.プロット.value ?? 0, status, params: [], commands });
+}
+
+function plainLabel(value) {
+  return value.replace(/[\r\n{}]/g, ' ').trim();
+}
+
+function insanePiece(sheet, includeMemo) {
+  const data = sheet.insane;
+  const commands = ['2D6>=5 行為判定'];
+  for (const talent of data.talents) {
+    const target = number(talent.target) ?? 5;
+    if (talent.hidden !== '1' && Number.isInteger(target) && target >= 2) {
+      commands.push(`2D6>=${target} 《${plainLabel(talent.name)}》`);
+    }
+  }
+  return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: sheet.status.プロット.value ?? 0,
+    status: gameStatus(sheet, {}), params: [], commands });
+}
+
+function dx3Piece(sheet, includeMemo) {
+  const definitions = extraGames.dx3.abilities;
+  const params = Object.entries(definitions).flatMap(([key, label]) => sheet.abilities[key] == null
+    ? [] : [{ label, value: String(sheet.abilities[key]) }]);
+  params.push({ label: '侵蝕D', value: '0' }, { label: 'C値', value: '10' });
+  const roll = (base, value, label, crit = '{C値}') => {
+    const modifier = number(value) ?? 0;
+    return `(${base}+{侵蝕D})DX${modifier > 0 ? '+' : ''}${modifier || ''}@${crit} ${plainLabel(label)}`;
+  };
+  const commands = ['1D10 登場侵蝕', ...params.slice(0, -2).map(({ label }) => roll(`{${label}}`, 0, label + '判定'))];
+  for (const talent of sheet.dx3.talents) {
+    const key = Object.keys(definitions).find(key => key === talent.ability || definitions[key] === talent.ability);
+    if (key && sheet.abilities[key] != null) commands.push(roll(`{${definitions[key]}}`, talent.value, `《${talent.name}》`));
+  }
+  for (const combo of sheet.dx3.combos) {
+    const dice = number(combo.dice);
+    const crit = number(combo.critical);
+    if (Number.isInteger(dice) && dice > 0) commands.push(roll(dice, combo.value, combo.name, Number.isInteger(crit) && crit >= 2 && crit <= 10 ? crit : '{C値}'));
+  }
+  return piece(sheet, { memo: sharedMemo(sheet, includeMemo), initiative: number(sheet.dx3.initiative) ?? 0,
+    status: gameStatus(sheet, {}), params, commands });
 }
 
 export const backupFormat = 'investigator-archive';

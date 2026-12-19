@@ -1,5 +1,6 @@
-import { abilities, backupFormat, blank, categories, list, normalize, number, sharedMemo, skillKey, string, webUrl } from './model.mjs';
-import { fromCharash, fromShinobi, parseGamePiece } from './game-formats.mjs';
+import { abilities, allocateSkill as allocate, backupFormat, blank, categories, list, nameParts, normalize, number, sharedMemo, skillKey, string, webUrl } from './model.mjs';
+import { fromCharashSheets, fromShinobi, parseGamePiece } from './game-formats.mjs';
+import { fromDxHokanjo, fromDxWarehouse, fromDxYtsheet, fromInsaneWarehouse, isDxWarehouse, isDxYtsheet, isInsaneWarehouse, parseExtraPiece } from './extra-formats.mjs';
 
 const iaGroups = ['battleSkills', 'searchSkills', 'actionSkills', 'negotiationSkills', 'knowledgeSkills'];
 const hokanjoGroups = {
@@ -36,7 +37,6 @@ const tags = value => Array.isArray(value) ? value : string(value).split(/[\s,�
 const pick = (object, fields) => Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, object?.[v]]));
 const linesOf = (object, labels) => Object.entries(labels).flatMap(([key, label]) => string(object?.[key]).trim() ? [`${label}：${object[key]}`] : []).join('\n');
 const joinSections = (...parts) => parts.filter(part => string(part).trim()).join('\n\n');
-const nameParts = name => string(name).match(/^(.*?)\s*[（(]([^()（）]*)[）)]$/u)?.slice(1) ?? [string(name), ''];
 const addPart = (name, part) => part && name ? `${name}（${part}）` : string(name);
 
 function moveBase({ STR, DEX, SIZ }) {
@@ -101,6 +101,7 @@ const fromColumns = (raw, fields) => list(raw[fields.name]).map((_, index) =>
   Object.fromEntries(Object.entries(fields).map(([key, column]) => [key, list(raw[column])[index]])));
 
 export function fromHokanjo(raw, url = '') {
+  if (raw?.game === 'dx3') return fromDxHokanjo(raw, url);
   if (!['coc', 'coc7'].includes(raw.game) || !Object.hasOwn(raw, 'pc_name')) throw new Error('キャラクター保管所のクトゥルフ6版・7版のシートを指定してください。');
   const edition = raw.game === 'coc7' ? 7 : 6;
   const skills = edition === 7 ? list(raw.SKAN).map((name, index) => {
@@ -291,26 +292,29 @@ export function parseImport(text, edition = 6) {
   const t = textLines(text).trim();
   if (!t) throw new Error('ファイルかテキストを指定してください。');
   const cocEdition = Number(edition) === 7 ? 7 : 6;
-  if (!/^[{[]/.test(t)) return [fromText(t, cocEdition)];
+  if (!/^[{[]/.test(t)) {
+    if (edition === 'insane' || edition === 'dx3') throw new Error('このゲームは対応サイトの公開URLか、シート・ココフォリア駒のJSONを指定してください。');
+    return [fromText(t, cocEdition)];
+  }
   let raw;
   try { raw = JSON.parse(t); } catch { throw new Error('JSONの形式が正しくありません。'); }
   if (raw?.format === backupFormat && raw.version === 1 && Array.isArray(raw.sheets) && raw.sheets.every(s => s && typeof s === 'object' && typeof s.name === 'string')) return raw.sheets.map(normalize);
-  if (raw?.kind === 'character' && raw.data && typeof raw.data === 'object') return [parseGamePiece(raw, edition) ?? fromPiece(raw, cocEdition)];
-  if (raw?.format === 'charash-character') return [fromCharash(raw)];
+  if (raw?.kind === 'character' && raw.data && typeof raw.data === 'object') {
+    return [parseExtraPiece(raw) ?? parseGamePiece(raw, edition) ?? parseExtraPiece(raw, edition) ?? fromPiece(raw, cocEdition)];
+  }
+  if (raw?.format === 'charash-character') {
+    const sheets = fromCharashSheets(raw);
+    if (!sheets.length) throw new Error('対応するキャラッシュのゲームシステムが含まれていません。');
+    return sheets;
+  }
+  if (isInsaneWarehouse(raw)) return [fromInsaneWarehouse(raw)];
+  if (isDxWarehouse(raw)) return [fromDxWarehouse(raw)];
+  if (isDxYtsheet(raw)) return [fromDxYtsheet(raw)];
   if (raw?.base && raw.skills && raw.ninpou) return [fromShinobi(raw)];
   if (raw?.attribute && raw.characteristics && Array.isArray(raw.skills)) return [fromCharaeno(raw, 'mov' in raw.attribute || 'backstory' in raw ? 7 : 6)];
   if (raw?.game) return [fromHokanjo(raw)];
   if (raw?.profile || raw?.data?.data?.profile || raw?.data?.profile) return [fromIachara(raw)];
   throw new Error('対応するJSON形式を判別できませんでした。');
-}
-
-function allocate(skill, defaultBase = null) {
-  const base = number(skill.base) ?? number(defaultBase) ?? 0;
-  const occupation = number(skill.occupation) ?? 0;
-  const interest = number(skill.interest) ?? 0;
-  const growth = number(skill.growth) ?? 0;
-  const other = number(skill.value) == null ? number(skill.other) ?? 0 : number(skill.value) - base - occupation - interest - growth;
-  return { base, occupation, interest, growth, other };
 }
 
 const setColumns = (out, fields, rows) => {
